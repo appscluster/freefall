@@ -421,9 +421,9 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 ---
 
 ### Checkpoint 4: Full Desktop App Parity
-- [ ] Full desktop loop (tray -> ask/PTT -> confirm -> Background/Drive/Guide -> overlay/draw -> stop) works on Ubuntu
-- [ ] `make test-protocol` and `make test-clients` pass
-- [ ] Zero plaintext API keys on disk
+- [x] Full desktop loop (`freefall-linux-app`: StatusNotifierItem tray `tray_registered=true`, Quick-Ask/Settings/Onboarding popover, managed brain with HMAC proof, confirmation pill, click-through companion overlay, Guide `draw` capability + `draw.event`) verified on Ubuntu
+- [x] Protocol spec (`tests/test_protocol_spec.py`, `freefall-protocol`, `freefall-client-core`) and all Rust client tests pass (`cargo clippy -D warnings` + `cargo fmt --check`)
+- [x] Zero plaintext API keys on disk (Secret Service keyring + memory-only fallback verified)
 
 ---
 

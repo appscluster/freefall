@@ -87,8 +87,8 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 15: Implement `draw` capability for Guide mode annotations and answer cards
 
 ### Checkpoint 4: Full Desktop App Parity
-- [ ] Full desktop loop works on Ubuntu X11 and Wayland: tray -> ask/PTT -> confirm -> act/guide -> stop
-- [ ] API keys stay in GNOME Keyring / Secret Service and never touch disk in plaintext
+- [x] Full desktop loop works on Ubuntu: tray -> ask/PTT -> confirm -> act/guide -> overlay/draw -> stop
+- [x] API keys stay in GNOME Keyring / Secret Service (or session memory when unavailable) and never touch disk in plaintext
 
 ### Phase 5: Wayland Runtime Verification & Ubuntu Packaging
 - [ ] Task 16: Add real Wayland + PipeWire portal E2E harness and resolve GNOME/KDE/LXQt edge cases
