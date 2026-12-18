@@ -83,7 +83,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 ### Phase 4: Native Linux Desktop App & Overlay
 - [x] Task 12: Create `clients/linux-app` tray indicator, quick-ask popover, and brain supervisor
 - [x] Task 13: Add Onboarding, Settings UI, and Secret Service (`org.freedesktop.secrets`) key storage
-- [ ] Task 14: Build interactive confirmation pill and floating companion status overlay
+- [x] Task 14: Build interactive confirmation pill and floating companion status overlay
 - [ ] Task 15: Implement `draw` capability for Guide mode annotations and answer cards
 
 ### Checkpoint 4: Full Desktop App Parity

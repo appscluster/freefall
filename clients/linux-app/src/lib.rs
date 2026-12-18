@@ -2,6 +2,8 @@
 //! and managed local Python brain supervisor.
 
 pub mod brain;
+pub mod confirm_ui;
+pub mod overlay;
 pub mod secrets;
 pub mod settings;
 pub mod state;
@@ -18,8 +20,10 @@ use freefall_client_core::fakes;
 use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::safety::UserEvent;
+use freefall_client_core::session::ConfirmHandler;
 
 use crate::brain::BrainSupervisor;
+use crate::confirm_ui::ConfirmBridge;
 use crate::secrets::{MemorySecrets, SecretStore};
 use crate::settings::{AppSettings, OnboardingFlow, OnboardingStep};
 use crate::state::{AppController, provider_display_name};
@@ -115,6 +119,7 @@ struct TaskRequest {
     private: Option<String>,
     fake: bool,
     yes: bool,
+    confirm_bridge: Option<ConfirmBridge>,
 }
 
 fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
@@ -123,6 +128,7 @@ fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
     let (tx, rx): (Sender<WorkerEvent>, Receiver<WorkerEvent>) = mpsc::channel();
 
     std::thread::spawn(move || {
+        let confirm_handler = req.confirm_bridge.as_ref().map(ConfirmBridge::handler);
         let a = Args {
             brain: req.brain_url,
             text: Some(req.prompt),
@@ -154,11 +160,11 @@ fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
                 }),
                 consent: None,
                 owner_token: req.owner_token,
-                confirm_handler: None,
+                confirm_handler,
             };
             runner::run_with_output(APP_CLIENT_NAME, &a, backends, hooks, &mut emit)
         } else {
-            run_real_with_cancel(&a, req.owner_token, cancel_worker.clone(), &mut emit)
+            run_real_with_cancel(&a, req.owner_token, confirm_handler, cancel_worker.clone(), &mut emit)
         };
 
         if cancel_worker.load(Ordering::SeqCst) {
@@ -181,6 +187,7 @@ fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
 fn run_real_with_cancel(
     a: &Args,
     owner_token: Option<String>,
+    confirm_handler: Option<ConfirmHandler>,
     cancel: Arc<AtomicBool>,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
@@ -200,7 +207,7 @@ fn run_real_with_cancel(
         }),
         consent: Some(Gate::terminal(a.yes).sharing(freefall_linux::disclosure(a))),
         owner_token,
-        confirm_handler: runner::terminal_confirm_handler(),
+        confirm_handler: confirm_handler.or_else(runner::terminal_confirm_handler),
     };
     runner::run_with_output(APP_CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -303,6 +310,7 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
             private: ctrl.private_app.clone(),
             fake: args.fake,
             yes: args.yes || settings.disclosure_accepted,
+            confirm_bridge: None,
         });
         loop {
             match run.rx.recv_timeout(Duration::from_millis(50)) {
@@ -378,6 +386,9 @@ struct InteractiveContext {
 
 #[cfg(target_os = "linux")]
 fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
+    use crate::confirm_ui::{ConfirmBridge, ConfirmOutcome, ConfirmPillState};
+    use crate::overlay::OverlayHost;
+    use crate::state::AppStatus;
     use crate::ui::HitTarget;
     use crate::ui::x11_window::{WindowEvent, X11Popover};
 
@@ -409,11 +420,36 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
     popover.set_visible(true);
     popover.redraw(&ctrl, &model, &settings, &onboarding);
 
+    let (confirm_bridge, confirm_rx) = ConfirmBridge::new();
+    let mut confirm_pill = ConfirmPillState::default();
+    let mut overlay = OverlayHost::try_create();
+
     let mut active_run: Option<ActiveRun> = None;
     let mut last_esc: Option<Instant> = None;
 
     loop {
+        let now = Instant::now();
         let mut dirty = false;
+
+        while let Ok(pending) = confirm_rx.try_recv() {
+            ctrl.status = AppStatus::Paused(pending.summary.clone());
+            confirm_pill.show(pending);
+            dirty = true;
+        }
+        if let Some(ConfirmOutcome::TimedOut) = confirm_pill.tick(now) {
+            ctrl.push_step("Confirmation timed out (denied)");
+            dirty = true;
+        }
+        for (cx, cy) in overlay.poll_clicks() {
+            if let Some(outcome) = confirm_pill.click(cx, cy, now) {
+                match outcome {
+                    ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
+                    ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
+                    ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
+                }
+                dirty = true;
+            }
+        }
 
         while let Ok(action) = tray_rx.try_recv() {
             match action {
@@ -423,6 +459,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                     dirty = true;
                 }
                 TrayAction::StopTask => {
+                    confirm_pill.deny();
                     if let Some(run) = &active_run {
                         run.cancel.store(true, Ordering::SeqCst);
                         dirty = true;
@@ -451,6 +488,9 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                 WindowEvent::Char(c) => model.push_char(c),
                 WindowEvent::Backspace => model.backspace(),
                 WindowEvent::Escape => {
+                    if confirm_pill.deny().is_some() {
+                        ctrl.push_step("Confirmation cancelled (Esc)");
+                    }
                     let now = Instant::now();
                     let double = last_esc.is_some_and(|prev| now.duration_since(prev) <= Duration::from_secs(1));
                     last_esc = Some(now);
@@ -553,6 +593,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                                         private: ctrl.private_app.clone(),
                                         fake: args.fake,
                                         yes: args.yes || settings.disclosure_accepted,
+                                        confirm_bridge: Some(confirm_bridge.clone()),
                                     }));
                                 }
                                 Err(e) => model.feedback = Some(e),
@@ -587,6 +628,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                                     private: ctrl.private_app.clone(),
                                     fake: args.fake,
                                     yes: args.yes || settings.disclosure_accepted,
+                                    confirm_bridge: Some(confirm_bridge.clone()),
                                 }));
                             }
                             Err(e) => model.feedback = Some(e),
@@ -621,9 +663,10 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
             active_run = None;
         }
 
-        if dirty {
+        if dirty || confirm_pill.is_active() {
             tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
             popover.redraw(&ctrl, &model, &settings, &onboarding);
+            overlay.sync(&ctrl.status, &ctrl.indicator(), &confirm_pill, now);
         }
 
         std::thread::sleep(Duration::from_millis(25));

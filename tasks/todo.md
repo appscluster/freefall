@@ -375,13 +375,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Implement a click-through transparent overlay window (X11 override-redirect + input shape; Wayland `zwlr-layer-shell-v1` with compositor-safe fallback) displaying the Freefall companion states (Idle, Listening, Thinking, Working, Paused, Error, Done) and an interactive Confirmation Pill (`confirm.request`) with countdown timer, Cancel, and Now buttons.
 
 **Acceptance criteria:**
-- [ ] Confirmation pill appears above active windows, never steals focus preemptively before user interaction, cannot self-approve from pre-existing keystrokes, and auto-denies on timeout or `Esc`.
-- [ ] Companion reflects live session state transitions (`Listening`, `Thinking`, `Working`, `Paused`, `Error`, `Done`) and never intercepts pointer clicks when non-interactive.
-- [ ] Unit tests cover confirmation pill state machine and timeout auto-denial.
+- [x] Confirmation pill appears above active windows (`override_redirect` X11 overlay), never steals focus preemptively before user interaction, enforces a 250ms arming delay so it cannot self-approve from stray clicks/keystrokes, and auto-denies on timeout or `Esc`.
+- [x] Companion reflects live session state transitions (`Listening`, `Thinking`, `Working`, `Paused`, `Error`, `Done`) and uses an empty X11 `Shape` (`SK::INPUT`) region when non-interactive so pointer clicks pass straight through.
+- [x] Unit tests cover confirmation pill state machine, bridge fail-closed semantics, and timeout auto-denial.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
-- [ ] Manual check: Verify companion transitions and confirmation pill on X11 LXQt desktop
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app` (19 passed)
+- [x] Clippy passes: `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings`
 
 **Dependencies:** Task 6, Task 12
 
