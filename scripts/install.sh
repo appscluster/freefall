@@ -37,9 +37,18 @@ step() { printf '\n==> %s\n' "$1"; }
 fail() { printf '\nerror: %s\n' "$1" >&2; exit 1; }
 START=$(date +%s)
 
-[ "$(uname -s)" = Darwin ] || fail "Freefall runs on macOS only."
-MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
-[ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+OS="$(uname -s)"
+case "$OS" in
+  Darwin)
+    MACOS_MAJOR=$(sw_vers -productVersion | cut -d. -f1)
+    [ "$MACOS_MAJOR" -ge 14 ] || fail "Freefall needs macOS 14 or newer (this Mac has $(sw_vers -productVersion))."
+    ;;
+  Linux)
+    ;;
+  *)
+    fail "Freefall source installer supports macOS and Linux (found: $OS)."
+    ;;
+esac
 
 # ---------------------------------------------------------------- Python brain
 step "Python brain (.venv)"
@@ -83,30 +92,56 @@ fi
 echo "    brain installed (pinned dependencies)"
 
 # Tell the app where its brain is. Paths only, never keys.
-SUPPORT="$HOME/Library/Application Support/Freefall"
-mkdir -p "$SUPPORT"
+if [ "$OS" = Darwin ]; then
+  SUPPORT="$HOME/Library/Application Support/Freefall"
+  mkdir -p "$SUPPORT"
+else
+  SUPPORT="${XDG_CONFIG_HOME:-$HOME/.config}/freefall"
+  mkdir -p "$SUPPORT"
+  chmod 700 "$SUPPORT" 2>/dev/null || true
+fi
 "$VENV/bin/python" -c 'import json, sys; json.dump({"python": sys.argv[1], "root": sys.argv[2]}, open(sys.argv[3], "w"), indent=2)' \
   "$VENV/bin/python" "$ROOT" "$SUPPORT/brain.json"
+[ "$OS" = Linux ] && chmod 600 "$SUPPORT/brain.json" 2>/dev/null || true
 echo "    recorded in $SUPPORT/brain.json"
 
-# ---------------------------------------------------------------- Swift app
+# ---------------------------------------------------------------- Native app
 if [ "$APP_BUILD" = 1 ]; then
-  step "Freefall.app (Swift)"
-  command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
-  SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
-  [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
-  # A source build keeps its permissions across rebuilds unless told otherwise.
-  FREEFALL_SIGNING="${FREEFALL_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
+  if [ "$OS" = Darwin ]; then
+    step "Freefall.app (Swift)"
+    command -v swift >/dev/null 2>&1 || fail "Swift is missing. Install the Command Line Tools: xcode-select --install"
+    SWIFT_VERSION=$(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\)\..*/\1/p' | head -1)
+    [ "${SWIFT_VERSION:-0}" -ge 6 ] || fail "Swift 6 or newer is needed (found: $(swift --version 2>&1 | head -1)). Update the Command Line Tools."
+    # A source build keeps its permissions across rebuilds unless told otherwise.
+    FREEFALL_SIGNING="${FREEFALL_SIGNING:-stable}" "$ROOT/app/scripts/bundle.sh"
+  else
+    step "Freefall Linux clients (Rust)"
+    command -v cargo >/dev/null 2>&1 || fail "Rust/cargo is missing. Install rustup (https://rustup.rs/) first."
+    PROFILE_FLAG="--release"
+    [ "${FREEFALL_CONFIG:-release}" = "debug" ] && PROFILE_FLAG=""
+    # shellcheck disable=SC2086
+    cargo build --locked $PROFILE_FLAG --manifest-path "$ROOT/clients/Cargo.toml" -p freefall-linux -p freefall-linux-app
+  fi
 fi
 
 # ---------------------------------------------------------------- done
 END=$(date +%s)
 step "Ready in $((END - START)) s"
 if [ "$APP_BUILD" = 1 ]; then
-  echo "    open app/build/Freefall.app     the app starts its brain by itself"
+  if [ "$OS" = Darwin ]; then
+    echo "    open app/build/Freefall.app     the app starts its brain by itself"
+  else
+    BIN_DIR="$ROOT/clients/target/${FREEFALL_CONFIG:-release}"
+    echo "    $BIN_DIR/freefall-linux-app     tray + Quick-Ask desktop app (starts its brain by itself)"
+    echo "    $BIN_DIR/freefall-linux         headless CLI client (X11/Wayland)"
+  fi
 fi
 echo "    make doctor                     check permissions and keys, with fixes in plain words"
 echo "    make brain                      run the brain by hand (for the CLI or another client)"
 if [ "$OPEN" = 1 ] && [ "$APP_BUILD" = 1 ]; then
-  open "$ROOT/app/build/Freefall.app"
+  if [ "$OS" = Darwin ]; then
+    open "$ROOT/app/build/Freefall.app"
+  else
+    "$ROOT/clients/target/${FREEFALL_CONFIG:-release}/freefall-linux-app" &
+  fi
 fi

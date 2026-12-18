@@ -92,7 +92,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 
 ### Phase 5: Wayland Runtime Verification & Ubuntu Packaging
 - [x] Task 16: Add real Wayland + PipeWire portal E2E harness and resolve GNOME/KDE/LXQt edge cases
-- [ ] Task 17: Add Linux support to `scripts/install.sh`, `Makefile`, Ubuntu `.deb`, and `systemd --user` unit
+- [x] Task 17: Add Linux support to `scripts/install.sh`, `Makefile`, Ubuntu `.deb`, and `systemd --user` unit
 
 ### Checkpoint 5: Release Ready
 - [ ] `make ci` (Python, Rust, protocol, security scans) passes on Linux

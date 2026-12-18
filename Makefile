@@ -22,6 +22,9 @@ help:
 	@echo "make test-all    brain, macOS, Windows and Linux clients, protocol (clients/MONOREPO.md)"
 	@echo "make check-windows  type-check the real Windows backends from any OS (rustup target add x86_64-pc-windows-msvc)"
 	@echo "make check-linux type-check the Linux client for x86_64 Linux from any OS (rustup target)"
+	@echo "make linux-app   build freefall-linux and freefall-linux-app (release, Linux)"
+	@echo "make e2e-wayland run Wayland portal D-Bus and PipeWire E2E checks (Linux)"
+	@echo "make deb-linux   build Ubuntu/Debian .deb package in .scratch/deb/ (Linux)"
 	@echo "make ci          the merge gate: lint, schema, tests with coverage, Rust, Swift, security (what CI runs)"
 	@echo "make fmt         format Python (ruff) and Rust (cargo fmt), and apply safe lint fixes"
 	@echo "make clean       remove .venv and build output"
@@ -86,7 +89,7 @@ clean:
 # .venv for tests only.
 CLIENTS := clients/Cargo.toml
 
-.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-macos build-clients check-linux e2e-linux appimage-linux
+.PHONY: venv test-all test-brain test-protocol test-gate-parity test-lines-parity test-clients test-windows check-windows test-linux test-linux-app test-macos build-clients check-linux linux-app e2e-linux e2e-wayland appimage-linux deb-linux
 
 # The Windows backends type-check from any OS: `rustup target add
 # x86_64-pc-windows-msvc` for the pinned toolchain first (no linker needed).
@@ -147,19 +150,33 @@ check-windows:
 test-linux:
 	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux
 
+test-linux-app:
+	cargo test --locked --manifest-path $(CLIENTS) -p freefall-linux-app
+
+linux-app:
+	cargo build --locked --release --manifest-path $(CLIENTS) -p freefall-linux -p freefall-linux-app
+
 check-linux:
 	$(RUSTUP) toolchain install $(RUST_TOOLCHAIN) --profile minimal --target $(LINUX_TARGET) --no-self-update
 	RUSTC="$$($(RUSTUP) which rustc --toolchain $(RUST_TOOLCHAIN))" CARGO_TARGET_DIR=clients/target/linux-check \
 		"$$($(RUSTUP) which cargo --toolchain $(RUST_TOOLCHAIN))" check --locked --manifest-path $(CLIENTS) \
-		-p freefall-linux -p freefall-client-core --target $(LINUX_TARGET) --tests
+		-p freefall-linux -p freefall-linux-app -p freefall-client-core --target $(LINUX_TARGET) --tests
 
 # Linux only: Xvfb, at-spi2-core and the GTK fixture (clients/linux/scripts/e2e.sh).
 e2e-linux: venv
 	FREEFALL_PYTHON=$(abspath $(PY)) clients/linux/scripts/e2e.sh
 
+# Linux only: Wayland xdg-desktop-portal D-Bus + PipeWire E2E (clients/linux/scripts/e2e-wayland.sh).
+e2e-wayland:
+	clients/linux/scripts/e2e-wayland.sh
+
 # Linux x86_64 only: builds .scratch/appimage/Freefall-x86_64.AppImage. Never publishes.
 appimage-linux:
 	clients/linux/packaging/build-appimage.sh
+
+# Linux only: builds .scratch/deb/freefall_<version>_<arch>.deb. Never publishes.
+deb-linux:
+	clients/linux/packaging/build-deb.sh
 
 test-macos:
 	app/scripts/test.sh

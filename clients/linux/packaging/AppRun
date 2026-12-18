@@ -3,6 +3,7 @@
 #
 #   Freefall.AppImage [client flags]   start the brain on 127.0.0.1:8765 if
 #                                      none is running, then the client
+#   Freefall.AppImage app [flags]      run the native desktop tray/popover app
 #   Freefall.AppImage brain [flags]    run only the brain (loopback)
 #   Freefall.AppImage client [flags]   run only the client
 #
@@ -12,6 +13,7 @@ set -eu
 HERE="$(dirname "$(readlink -f "$0")")"
 PY="$HERE/python/bin/python3"
 CLIENT="$HERE/usr/bin/freefall-linux"
+DESKTOP_APP="$HERE/usr/bin/freefall-linux-app"
 export PYTHONNOUSERSITE=1
 
 brain() {
@@ -53,6 +55,7 @@ need_pipewire() {
 }
 
 case "${1:-}" in
+  app) shift; need_pipewire; export FREEFALL_PYTHON="$PY"; exec "$DESKTOP_APP" "$@" ;;
   brain) shift; brain "$@" ;;
   client) shift; need_pipewire; exec "$CLIENT" "$@" ;;
 esac

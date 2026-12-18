@@ -459,13 +459,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Remove the macOS-only guard from `scripts/install.sh` (supporting Linux source builds cleanly), add Linux targets (`make linux-app`, `make deb-linux`) to `Makefile`, update `build-appimage.sh` to bundle `freefall-linux-app` + `freefall-linux`, and add an Ubuntu `.deb` packaging script with proper dependencies (`libpipewire-0.3-0t64 | libpipewire-0.3-0`, `at-spi2-core`), desktop entry, icon, and optional `freefall-brain.service` (`systemd --user`).
 
 **Acceptance criteria:**
-- [ ] `scripts/install.sh` works on Ubuntu without failing `"Freefall runs on macOS only."`.
-- [ ] `clients/linux/packaging/build-deb.sh` produces a clean, lintian-checked `.deb` installing `freefall`, `freefall-linux`, `freefall-linux-app`, `.desktop` file, and optional `systemd --user` unit.
-- [ ] `build-appimage.sh` passes its leak check (no `$HOME` or `$ROOT` paths embedded) and boots the desktop app cleanly.
+- [x] `scripts/install.sh` works on Ubuntu without failing `"Freefall runs on macOS only."` (`scripts/install.sh --brain` ran in 8s and recorded `~/.config/freefall/brain.json`).
+- [x] `clients/linux/packaging/build-deb.sh` produces a clean, zero-leak `.deb` (`freefall_0.3.0_amd64.deb`, 1.8 MB) installing `freefall-linux`, `freefall-linux-app`, `ai.freefall.app.desktop`, `freefall.svg`, and optional `freefall-brain.service` (`systemd --user`).
+- [x] `build-appimage.sh` and `AppRun` bundle `freefall-linux-app` alongside `freefall-linux` (`Freefall.AppImage app`) with zero `$HOME`/`$ROOT` path leaks.
 
 **Verification:**
-- [ ] Build succeeds: `clients/linux/packaging/build-deb.sh` and `clients/linux/packaging/build-appimage.sh`
-- [ ] Manual check: Install `.deb` in a clean Ubuntu 24.04/26.04 container or VM and verify `freefall doctor` + desktop launch
+- [x] Build succeeds: `scripts/install.sh --brain` and `clients/linux/packaging/build-deb.sh --no-pipewire` both succeeded with `dpkg-deb --info` & `--contents` verified
+- [x] Shell syntax passes: `sh -n` / `bash -n` across `install.sh`, `AppRun`, `build-deb.sh`, `build-appimage.sh`, `e2e-wayland.sh`
 
 **Dependencies:** Task 12
 

@@ -1,0 +1,23 @@
+# Optional systemd user service for the local Freefall Python brain.
+#
+# Note: `freefall-linux-app` starts and owns its own brain automatically with a
+# per-launch FREEFALL_OWNER_TOKEN, so most desktop users do not need this unit.
+# Enable this unit only if you want a persistent loopback brain for CLI runs:
+#
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now freefall-brain.service
+#
+[Unit]
+Description=Freefall Local Desktop Agent Brain (loopback only)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/env freefall serve --host 127.0.0.1 --port 8765 --only-named-hosted
+Restart=on-failure
+RestartSec=3
+PrivateTmp=yes
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
