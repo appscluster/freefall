@@ -154,7 +154,7 @@ pub fn platform_of(client_name: &str) -> Option<&'static str> {
     let base = client_name.split('/').next().unwrap_or_default();
     match base {
         "freefall-windows" => Some("windows"),
-        "freefall-linux" => Some("linux"),
+        "freefall-linux" | "freefall-linux-app" => Some("linux"),
         _ => None,
     }
 }

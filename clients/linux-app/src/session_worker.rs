@@ -1,0 +1,730 @@
+//! Persistent WebSocket session worker matching macOS `ClientSession.swift`.
+//!
+//! Keeps a single live connection to the Freefall brain open across tasks so
+//! push-to-talk, typed prompts, Live mode, Answer Insert, Memory sync, and
+//! on-screen Buddy/Guide updates respond with zero reconnect overhead.
+
+#![cfg(target_os = "linux")]
+
+use std::collections::HashMap;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use freefall_client_core::fakes;
+use freefall_client_core::lines::{self, Button, Line};
+use freefall_client_core::privacy::CaptureScope;
+use freefall_client_core::protocol::{BrainEvent, DrawBy, DrawKind, Mode};
+use freefall_client_core::runner::FAKE_TARGET;
+use freefall_client_core::safety::UserEventKind;
+use freefall_client_core::transport::WsTransport;
+use freefall_client_core::{Client, ClientConfig};
+use freefall_linux::audio::{AudioPlayback, CHUNK_SAMPLES};
+
+use crate::APP_CLIENT_NAME;
+use crate::confirm_ui::ConfirmBridge;
+use crate::draw::DrawBridge;
+
+/// Session connection & capability parameters.
+#[derive(Debug, Clone)]
+pub struct SessionParams {
+    pub brain_url: String,
+    pub owner_token: Option<String>,
+    pub mode: Mode,
+    pub drive_consent: bool,
+    pub private_app: Option<String>,
+    pub fake: bool,
+    pub speak: bool,
+    pub drawing_on: bool,
+    pub memory_text: Option<String>,
+}
+
+/// Commands sent from the UI loop to the persistent session thread.
+pub enum SessionCommand {
+    Reconnect(SessionParams),
+    Ask { text: String, replay: bool },
+    VoiceUtterance { samples: Vec<i16> },
+    LiveAudioChunk { samples: Vec<i16> },
+    StartLive { speak: bool },
+    StopLive,
+    InsertAnswer { text: String },
+    SetMemory { text: String },
+    Stop,
+    ClearDrawings,
+    Shutdown,
+}
+
+/// Structured events streamed back from the persistent session to the UI & overlay.
+#[derive(Debug, Clone)]
+pub enum SessionEvent {
+    Connection {
+        /// `"connecting"`, `"connected"`, or `"unreachable"`.
+        status: String,
+        detail: Option<String>,
+        provider: Option<String>,
+        stt: Option<String>,
+    },
+    Label(String),
+    TaskStarted {
+        id: String,
+        title: String,
+        mode: Mode,
+    },
+    StepPlanned {
+        id: String,
+        text: String,
+        x: Option<f64>,
+        y: Option<f64>,
+        is_click: bool,
+    },
+    StepFinished {
+        id: String,
+        ok: bool,
+        duration_ms: u64,
+        detail: Option<String>,
+    },
+    Said {
+        text: String,
+    },
+    TaskFinished {
+        landed: bool,
+        state: String,
+        note: Option<String>,
+        interrupted: bool,
+    },
+    LiveState {
+        on: bool,
+        detail: Option<String>,
+        error: Option<String>,
+    },
+    LiveTranscript {
+        role: String,
+        text: String,
+    },
+    DrawUpdated,
+    Error {
+        message: String,
+    },
+}
+
+/// Handle to the persistent session background thread.
+pub struct SessionHandle {
+    tx: Sender<SessionCommand>,
+    rx: Receiver<SessionEvent>,
+    _thread: JoinHandle<()>,
+}
+
+impl SessionHandle {
+    pub fn spawn(initial: SessionParams, confirm_bridge: ConfirmBridge, draw_bridge: DrawBridge) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::channel();
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let handle = std::thread::Builder::new()
+            .name("freefall-session".into())
+            .spawn(move || session_thread(initial, cmd_rx, ev_tx, confirm_bridge, draw_bridge))
+            .expect("spawn freefall-session thread");
+        Self {
+            tx: cmd_tx,
+            rx: ev_rx,
+            _thread: handle,
+        }
+    }
+
+    pub fn send(&self, cmd: SessionCommand) {
+        let _ = self.tx.send(cmd);
+    }
+
+    pub fn poll_events(&self) -> Vec<SessionEvent> {
+        let mut out = Vec::new();
+        while let Ok(ev) = self.rx.try_recv() {
+            out.push(ev);
+        }
+        out
+    }
+}
+
+/// Format a Freefall command line into a clean human-readable step for the Now timeline.
+pub fn describe_command_line(line: &str) -> (String, Option<(f64, f64)>, bool) {
+    match lines::parse(line) {
+        Ok(Line::Click { x, y, button, count }) => {
+            let verb = if count >= 2 {
+                "Double-click"
+            } else if button == Button::Right {
+                "Right-click"
+            } else if button == Button::Middle {
+                "Middle-click"
+            } else {
+                "Click"
+            };
+            (format!("{verb} ({x}, {y})"), Some((x as f64, y as f64)), true)
+        }
+        Ok(Line::Double { x, y }) => (format!("Double-click ({x}, {y})"), Some((x as f64, y as f64)), true),
+        Ok(Line::Move { x, y }) => (format!("Move to ({x}, {y})"), Some((x as f64, y as f64)), false),
+        Ok(Line::Drag { x1, y1, x2, y2 }) => (
+            format!("Drag ({x1}, {y1}) → ({x2}, {y2})"),
+            Some((x2 as f64, y2 as f64)),
+            true,
+        ),
+        Ok(Line::Scroll { x, y, dx, dy }) => {
+            let dir = if dy > 0 {
+                "down"
+            } else if dy < 0 {
+                "up"
+            } else if dx > 0 {
+                "right"
+            } else {
+                "left"
+            };
+            (format!("Scroll {dir}"), Some((x as f64, y as f64)), false)
+        }
+        Ok(Line::Type { text }) => {
+            let preview: String = text.chars().take(36).collect();
+            (format!("Type \"{preview}\""), None, false)
+        }
+        Ok(Line::Press { keys }) => (format!("Press {}", keys.join("+")), None, false),
+        Ok(Line::Open { target }) => (format!("Open {target}"), None, false),
+        Ok(Line::Wait { ms }) => (format!("Wait {ms} ms"), None, false),
+        Ok(Line::PressElement { n }) => (format!("Press element #{n}"), None, true),
+        Ok(Line::TypeElement { n, text }) => {
+            let preview: String = text.chars().take(30).collect();
+            (format!("Type \"{preview}\" into #{n}"), None, false)
+        }
+        Ok(Line::FocusElement { n }) => (format!("Focus element #{n}"), None, false),
+        Ok(Line::Hold { key }) => (format!("Hold {key}"), None, false),
+        Ok(Line::Release { key }) => (format!("Release {key}"), None, false),
+        Ok(Line::Draw { verb, .. }) => (format!("Draw ({verb})"), None, false),
+        Ok(Line::NoInput { verb }) => (verb, None, false),
+        Err(_) => (line.trim().chars().take(60).collect(), None, false),
+    }
+}
+
+struct LiveConn {
+    client: Client<WsTransport>,
+    playback: Option<std::rc::Rc<std::cell::RefCell<AudioPlayback>>>,
+    params: SessionParams,
+    emitted_said: usize,
+    emitted_labels: usize,
+    emitted_results: usize,
+    emitted_transcripts: usize,
+    task_active: bool,
+    task_seq: u64,
+    user_interrupted: bool,
+    step_started: HashMap<String, Instant>,
+    last_frame: Instant,
+}
+
+fn connect_session(
+    params: &SessionParams,
+    confirm_bridge: &ConfirmBridge,
+    draw_bridge: &DrawBridge,
+    ev_tx: &Sender<SessionEvent>,
+) -> Result<LiveConn, String> {
+    let _ = ev_tx.send(SessionEvent::Connection {
+        status: "connecting".into(),
+        detail: Some(format!("Connecting to {}...", params.brain_url)),
+        provider: None,
+        stt: None,
+    });
+
+    let (backends, target, mut monitor) = if params.fake {
+        (
+            fakes::backends(params.private_app.as_ref().map(|_| FAKE_TARGET)).0,
+            None,
+            None,
+        )
+    } else {
+        let real = freefall_linux::real_backends(params.mode, params.private_app.as_deref())?;
+        let mon = freefall_linux::require_monitor(params.mode, real.monitor)
+            .map_err(|why| freefall_linux::with_cause(why, real.monitor_error))?;
+        (real.backends, real.target, Some(mon))
+    };
+
+    let mut cfg = ClientConfig::new(APP_CLIENT_NAME);
+    cfg.owner_token = params.owner_token.clone();
+    cfg.mode = params.mode;
+    cfg.drive_consent = params.drive_consent;
+    cfg.live_capable = true;
+    cfg.voice_out_capable = params.speak;
+    cfg.draw_capable = params.drawing_on && params.mode == Mode::Guide;
+    if let Some(name) = &params.private_app {
+        cfg.scope = CaptureScope::Private {
+            display: 1,
+            binding: target.unwrap_or(FAKE_TARGET),
+            name: name.clone(),
+        };
+    }
+
+    let transport = WsTransport::connect(&params.brain_url, Duration::from_secs(4))?;
+    let mut client = Client::new(cfg, transport, backends);
+
+    let non_acting = matches!(params.mode, Mode::DryRun | Mode::Guide);
+    client.set_user_monitor(Box::new(move || {
+        let mut evs = monitor.as_mut().map(|m| m.drain()).unwrap_or_default();
+        if non_acting {
+            evs.retain(|e| matches!(e.kind, UserEventKind::KeyDown { escape: true }));
+        }
+        evs
+    }));
+    client.set_confirm_handler(confirm_bridge.handler());
+    if params.drawing_on {
+        let hooks = draw_bridge.hooks();
+        let draw_ev_tx = ev_tx.clone();
+        let mut inner_draw = hooks.handler;
+        client.set_draw_handler(Box::new(move |cmd| {
+            let res = inner_draw(cmd);
+            if res.is_ok() {
+                let _ = draw_ev_tx.send(SessionEvent::DrawUpdated);
+            }
+            res
+        }));
+        let clear_ev_tx = ev_tx.clone();
+        let mut inner_clear = hooks.clear;
+        client.set_draw_clear_handler(Box::new(move || {
+            let res = inner_clear();
+            if res.is_some() {
+                let _ = clear_ev_tx.send(SessionEvent::DrawUpdated);
+            }
+            res
+        }));
+    }
+
+    let playback = if params.speak {
+        AudioPlayback::new()
+            .ok()
+            .map(|p| std::rc::Rc::new(std::cell::RefCell::new(p)))
+    } else {
+        None
+    };
+    if let Some(pb) = &playback {
+        let pb_cb = pb.clone();
+        client.set_voice_out(Box::new(move |samples| {
+            let _ = pb_cb.borrow_mut().write_pcm16(samples);
+        }));
+    }
+
+    let created = client.start(Duration::from_secs(5))?;
+    if let Some(mem) = &params.memory_text
+        && !mem.trim().is_empty()
+    {
+        let _ = client.send_memory(mem);
+    }
+
+    let _ = ev_tx.send(SessionEvent::Connection {
+        status: "connected".into(),
+        detail: None,
+        provider: created.provider,
+        stt: created.stt,
+    });
+
+    Ok(LiveConn {
+        client,
+        playback,
+        params: params.clone(),
+        emitted_said: 0,
+        emitted_labels: 0,
+        emitted_results: 0,
+        emitted_transcripts: 0,
+        task_active: false,
+        task_seq: 0,
+        user_interrupted: false,
+        step_started: HashMap::new(),
+        last_frame: Instant::now() - Duration::from_secs(10),
+    })
+}
+
+fn ensure_frame(conn: &mut LiveConn) -> Result<(), String> {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while !conn.client.capture_once()? {
+        if Instant::now() >= deadline {
+            return Err("could not capture a screen frame".into());
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
+    conn.last_frame = Instant::now();
+    Ok(())
+}
+
+fn session_thread(
+    initial: SessionParams,
+    cmd_rx: Receiver<SessionCommand>,
+    ev_tx: Sender<SessionEvent>,
+    confirm_bridge: ConfirmBridge,
+    draw_bridge: DrawBridge,
+) {
+    let mut params = initial;
+    let mut conn: Option<LiveConn> = None;
+    let mut next_reconnect = Instant::now();
+
+    loop {
+        // 1. Drain any pending UI commands first.
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                SessionCommand::Shutdown => return,
+                SessionCommand::Reconnect(new_params) => {
+                    params = new_params;
+                    conn = None;
+                    next_reconnect = Instant::now();
+                }
+                SessionCommand::SetMemory { text } => {
+                    params.memory_text = if text.trim().is_empty() {
+                        None
+                    } else {
+                        Some(text.clone())
+                    };
+                    if let Some(c) = conn.as_mut() {
+                        let _ = c.client.send_memory(&text);
+                    }
+                }
+                SessionCommand::ClearDrawings => {
+                    if let Some(ids) = draw_bridge.clear_all() {
+                        let _ = ev_tx.send(SessionEvent::DrawUpdated);
+                        if let Some(c) = conn.as_mut() {
+                            let _ = c.client.send_draw_event(DrawKind::Cleared, Some(ids), DrawBy::User);
+                        }
+                    }
+                }
+                SessionCommand::Stop => {
+                    if let Some(c) = conn.as_mut() {
+                        if let Some(pb) = &c.playback {
+                            pb.borrow_mut().stop();
+                        }
+                        if c.client.live_on {
+                            let _ = c.client.stop_live();
+                        }
+                        // Trigger stop on the brain, then cleanly reconnect so the
+                        // persistent session stays ready for the next request.
+                        c.task_active = false;
+                        conn = None;
+                        next_reconnect = Instant::now();
+                        let _ = ev_tx.send(SessionEvent::TaskFinished {
+                            landed: false,
+                            state: "stopped".into(),
+                            note: Some("Stopped by user.".into()),
+                            interrupted: false,
+                        });
+                    }
+                }
+                SessionCommand::Ask { text, replay } => {
+                    if conn.is_none() {
+                        match connect_session(&params, &confirm_bridge, &draw_bridge, &ev_tx) {
+                            Ok(c) => conn = Some(c),
+                            Err(e) => {
+                                let _ = ev_tx.send(SessionEvent::Error { message: e });
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(c) = conn.as_mut() {
+                        c.client.reset_stop();
+                        c.user_interrupted = false;
+                        c.step_started.clear();
+                        c.task_seq += 1;
+                        let task_id = format!("t_{}", c.task_seq);
+                        if let Err(e) = ensure_frame(c).and_then(|()| c.client.send_text_opts(&text, replay)) {
+                            let _ = ev_tx.send(SessionEvent::Error { message: e });
+                            conn = None;
+                            next_reconnect = Instant::now() + Duration::from_secs(1);
+                        } else {
+                            c.task_active = true;
+                            let _ = ev_tx.send(SessionEvent::TaskStarted {
+                                id: task_id,
+                                title: text,
+                                mode: c.params.mode,
+                            });
+                        }
+                    }
+                }
+                SessionCommand::VoiceUtterance { samples } => {
+                    if conn.is_none() {
+                        match connect_session(&params, &confirm_bridge, &draw_bridge, &ev_tx) {
+                            Ok(c) => conn = Some(c),
+                            Err(e) => {
+                                let _ = ev_tx.send(SessionEvent::Error { message: e });
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(c) = conn.as_mut() {
+                        c.client.reset_stop();
+                        c.user_interrupted = false;
+                        c.step_started.clear();
+                        let send_res = ensure_frame(c).and_then(|()| {
+                            for chunk in samples.chunks(CHUNK_SAMPLES) {
+                                c.client.send_audio_pcm16(chunk)?;
+                            }
+                            c.client.end_audio()
+                        });
+                        if let Err(e) = send_res {
+                            let _ = ev_tx.send(SessionEvent::Error { message: e });
+                            conn = None;
+                            next_reconnect = Instant::now() + Duration::from_secs(1);
+                        } else {
+                            c.task_active = true;
+                        }
+                    }
+                }
+                SessionCommand::LiveAudioChunk { samples } => {
+                    if let Some(c) = conn.as_mut()
+                        && c.client.live_on
+                    {
+                        for chunk in samples.chunks(CHUNK_SAMPLES) {
+                            if c.client.send_audio_pcm16(chunk).is_err() {
+                                conn = None;
+                                next_reconnect = Instant::now() + Duration::from_secs(1);
+                                break;
+                            }
+                        }
+                    }
+                }
+                SessionCommand::StartLive { speak } => {
+                    if conn.is_none() {
+                        match connect_session(&params, &confirm_bridge, &draw_bridge, &ev_tx) {
+                            Ok(c) => conn = Some(c),
+                            Err(e) => {
+                                let _ = ev_tx.send(SessionEvent::LiveState {
+                                    on: false,
+                                    detail: None,
+                                    error: Some(e),
+                                });
+                                continue;
+                            }
+                        }
+                    }
+                    if let Some(c) = conn.as_mut() {
+                        c.client.reset_stop();
+                        if let Err(e) = ensure_frame(c).and_then(|()| c.client.start_live(None, Some(speak))) {
+                            let _ = ev_tx.send(SessionEvent::LiveState {
+                                on: false,
+                                detail: None,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                }
+                SessionCommand::StopLive => {
+                    if let Some(c) = conn.as_mut() {
+                        let _ = c.client.stop_live();
+                    }
+                }
+                SessionCommand::InsertAnswer { text } => {
+                    if let Some(c) = conn.as_mut() {
+                        c.client.reset_stop();
+                        if let Err(e) = ensure_frame(c).and_then(|()| c.client.send_answer_insert(&text)) {
+                            let _ = ev_tx.send(SessionEvent::Error { message: e });
+                        } else {
+                            c.task_active = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Establish or restore persistent connection when disconnected.
+        if conn.is_none() && Instant::now() >= next_reconnect {
+            match connect_session(&params, &confirm_bridge, &draw_bridge, &ev_tx) {
+                Ok(c) => conn = Some(c),
+                Err(e) => {
+                    let _ = ev_tx.send(SessionEvent::Connection {
+                        status: "unreachable".into(),
+                        detail: Some(e),
+                        provider: None,
+                        stt: None,
+                    });
+                    next_reconnect = Instant::now() + Duration::from_secs(3);
+                }
+            }
+        }
+
+        // 3. Pump the live persistent session.
+        if let Some(c) = conn.as_mut() {
+            if let Err(e) = c.client.poll_user() {
+                let _ = ev_tx.send(SessionEvent::Error { message: e });
+                conn = None;
+                next_reconnect = Instant::now() + Duration::from_secs(1);
+                continue;
+            }
+            if c.client.stopped() {
+                if let Some(pb) = &c.playback {
+                    pb.borrow_mut().stop();
+                }
+                if c.task_active {
+                    c.task_active = false;
+                    let _ = ev_tx.send(SessionEvent::TaskFinished {
+                        landed: false,
+                        state: "stopped".into(),
+                        note: Some("Stopped (Esc twice).".into()),
+                        interrupted: false,
+                    });
+                }
+                // Reconnect fresh so Esc twice ends the brain job cleanly and leaves
+                // the app ready for the next task.
+                conn = None;
+                next_reconnect = Instant::now() + Duration::from_millis(200);
+                continue;
+            }
+
+            match c.client.pump(Duration::from_millis(35)) {
+                Ok(ev) => {
+                    // Emit any newly planned commands with human-readable descriptions + screen coords.
+                    if let Some(BrainEvent::Commands(batch)) = &ev {
+                        for wc in &batch.cmds {
+                            let (desc, pt, is_click) = describe_command_line(&wc.line);
+                            let fseq = wc.frame_seq.or(batch.frame_seq);
+                            let screen_pt = pt.and_then(|(x, y)| c.client.frame_point_to_screen(fseq, x, y));
+                            c.step_started.insert(wc.cmd_id.clone(), Instant::now());
+                            let _ = ev_tx.send(SessionEvent::StepPlanned {
+                                id: wc.cmd_id.clone(),
+                                text: desc,
+                                x: screen_pt.map(|p| p.0),
+                                y: screen_pt.map(|p| p.1),
+                                is_click,
+                            });
+                        }
+                    }
+
+                    // Drain finished command results.
+                    while c.emitted_results < c.client.results.len() {
+                        let r = &c.client.results[c.emitted_results];
+                        c.emitted_results += 1;
+                        let dur_ms = c
+                            .step_started
+                            .remove(&r.cmd_id)
+                            .map(|t| t.elapsed().as_millis() as u64)
+                            .unwrap_or(0);
+                        if r.error
+                            .as_deref()
+                            .is_some_and(|e| e.contains("interrupted by the user"))
+                        {
+                            c.user_interrupted = true;
+                        }
+                        let _ = ev_tx.send(SessionEvent::StepFinished {
+                            id: r.cmd_id.clone(),
+                            ok: r.ok,
+                            duration_ms: dur_ms,
+                            detail: r.error.clone(),
+                        });
+                    }
+
+                    // Drain spoken / text answers.
+                    while c.emitted_said < c.client.said.len() {
+                        let text = c.client.said[c.emitted_said].clone();
+                        c.emitted_said += 1;
+                        let _ = ev_tx.send(SessionEvent::Said { text });
+                    }
+
+                    // Drain status labels.
+                    while c.emitted_labels < c.client.labels.len() {
+                        let lbl = c.client.labels[c.emitted_labels].clone();
+                        c.emitted_labels += 1;
+                        let _ = ev_tx.send(SessionEvent::Label(lbl));
+                    }
+
+                    // Drain Live transcripts.
+                    while c.emitted_transcripts < c.client.live_transcripts.len() {
+                        let lt = &c.client.live_transcripts[c.emitted_transcripts];
+                        c.emitted_transcripts += 1;
+                        let _ = ev_tx.send(SessionEvent::LiveTranscript {
+                            role: lt.role.clone(),
+                            text: lt.text.clone(),
+                        });
+                    }
+
+                    // Handle task / live / error lifecycle events.
+                    match ev {
+                        Some(BrainEvent::TaskUpdated(t)) => {
+                            if t.state == "active" && !t.title.trim().is_empty() {
+                                c.task_active = true;
+                                c.task_seq += 1;
+                                let _ = ev_tx.send(SessionEvent::TaskStarted {
+                                    id: format!("t_{}", c.task_seq),
+                                    title: t.title.clone(),
+                                    mode: c.params.mode,
+                                });
+                            } else if t.state == "done" {
+                                c.task_active = false;
+                                let _ = ev_tx.send(SessionEvent::TaskFinished {
+                                    landed: true,
+                                    state: "done".into(),
+                                    note: None,
+                                    interrupted: false,
+                                });
+                            } else if t.state == "stopped" {
+                                c.task_active = false;
+                                let note = if c.user_interrupted {
+                                    Some("Paused — you moved your mouse or pressed a key.".into())
+                                } else {
+                                    Some("Task stopped.".into())
+                                };
+                                let _ = ev_tx.send(SessionEvent::TaskFinished {
+                                    landed: false,
+                                    state: "stopped".into(),
+                                    note,
+                                    interrupted: c.user_interrupted,
+                                });
+                                c.user_interrupted = false;
+                            }
+                        }
+                        Some(BrainEvent::LiveState(ls)) => {
+                            let _ = ev_tx.send(SessionEvent::LiveState {
+                                on: ls.on,
+                                detail: ls.provider,
+                                error: ls.error,
+                            });
+                        }
+                        Some(BrainEvent::Error(e)) => {
+                            c.task_active = false;
+                            let _ = ev_tx.send(SessionEvent::Error { message: e.message });
+                        }
+                        _ => {}
+                    }
+
+                    // Keep fresh frames flowing while a task or Live mode is active.
+                    if (c.task_active || c.client.live_on) && c.last_frame.elapsed() >= Duration::from_millis(650) {
+                        let _ = c.client.capture_once();
+                        c.last_frame = Instant::now();
+                    }
+                }
+                Err(e) => {
+                    if c.task_active {
+                        let _ = ev_tx.send(SessionEvent::TaskFinished {
+                            landed: false,
+                            state: "failed".into(),
+                            note: Some(e.clone()),
+                            interrupted: false,
+                        });
+                    }
+                    let _ = ev_tx.send(SessionEvent::Connection {
+                        status: "unreachable".into(),
+                        detail: Some(e),
+                        provider: None,
+                        stt: None,
+                    });
+                    conn = None;
+                    next_reconnect = Instant::now() + Duration::from_secs(2);
+                }
+            }
+        } else {
+            std::thread::sleep(Duration::from_millis(40));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn describe_command_line_formats_actions_cleanly() {
+        let (t, pt, click) = describe_command_line("click 640 360");
+        assert_eq!(t, "Click (640, 360)");
+        assert_eq!(pt, Some((640.0, 360.0)));
+        assert!(click);
+
+        let (t2, pt2, click2) = describe_command_line("type \"hello world\"");
+        assert_eq!(t2, "Type \"hello world\"");
+        assert_eq!(pt2, None);
+        assert!(!click2);
+
+        let (t3, _, _) = describe_command_line("open \"Firefox\"");
+        assert_eq!(t3, "Open Firefox");
+    }
+}

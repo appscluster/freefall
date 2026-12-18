@@ -3,39 +3,50 @@
 //! Spawns `/usr/bin/python3` running the embedded `gtk_ui.py` frontend and
 //! exchanges newline-delimited JSON messages over stdin/stdout pipes. Keeps
 //! all security boundaries, D-Bus tray, Secret Service, brain supervision, and
-//! Freefall capture/action execution inside the Rust binary while giving Linux
-//! users a crisp, real native GTK3 window (blinking caret, selection, paste,
-//! hover/focus states, pointer cursors, and native scrolling).
+//! Freefall capture/action execution inside the Rust binary while rendering
+//! the authentic Freefall desktop UI (Canopy orange `#FF6233`, Drop mark,
+//! 360px popover, transparent Cairo Drop Buddy & Guide overlay, 7-pane
+//! Settings, and split-pane History).
 
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
 
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::confirm_ui::PendingConfirm;
+use crate::history::{LocalMemory, TaskRecord};
 use crate::settings::{AppSettings, MODEL_PRESETS, STT_PRESETS};
 use crate::state::AppController;
 
 const GTK_SCRIPT: &str = include_str!("gtk_ui.py");
 
-/// User interaction events emitted by the native GTK3 window.
+/// User interaction events emitted by the native GTK3 windows.
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum GtkEvent {
     Ready,
     Submit {
         prompt: String,
+        #[serde(default)]
+        replay: bool,
     },
     ToggleMic,
+    ToggleLive {
+        on: bool,
+    },
     TestSpeak,
     Stop,
+    RetryConnect,
     SetMode {
         mode: String,
     },
     SetPrivate {
         app: String,
     },
+    DismissAnswer,
+    InsertAnswer,
     SaveSettings {
         provider: String,
         #[serde(default)]
@@ -44,7 +55,41 @@ pub enum GtkEvent {
         allow_drive: bool,
         #[serde(default)]
         speak_replies: bool,
+        #[serde(default)]
+        show_buddy: Option<bool>,
+        #[serde(default)]
+        follow_cursor: Option<bool>,
+        #[serde(default)]
+        drawing_on: Option<bool>,
+        #[serde(default)]
+        memory_enabled: Option<bool>,
+        #[serde(default)]
+        confirm_risky: Option<bool>,
+        #[serde(default)]
+        countdown_s: Option<u8>,
+        #[serde(default)]
+        voice_language: Option<String>,
+        #[serde(default)]
+        voice_rate: Option<u8>,
+        #[serde(default)]
+        openai_compatible_base_url: Option<String>,
+        #[serde(default)]
+        api_key_vendor: Option<String>,
         api_key: String,
+    },
+    ClearMemory,
+    AddPreference {
+        text: String,
+    },
+    SpeechModelAction {
+        action: String,
+        model: String,
+    },
+    AppNoteAction {
+        action: String,
+        app: String,
+        #[serde(default)]
+        note: String,
     },
     AcceptOnboarding {
         provider: String,
@@ -60,15 +105,45 @@ pub enum GtkEvent {
     Quit,
 }
 
+/// Snapshot passed to `GtkHost::send_state`.
+pub struct UiSnapshot<'a> {
+    pub view: &'a str,
+    pub conn_status: &'a str,
+    pub conn_detail: Option<&'a str>,
+    pub sending_text: &'a str,
+    pub ctrl: &'a AppController,
+    pub settings: &'a AppSettings,
+    pub listening: bool,
+    pub live_on: bool,
+    pub live_detail: Option<&'a str>,
+    pub tray_registered: bool,
+    pub answer: Option<&'a str>,
+    pub answer_is_problem: bool,
+    pub answer_note: Option<&'a str>,
+    pub current_task: Option<&'a TaskRecord>,
+    pub recent_tasks: &'a [TaskRecord],
+    pub memory: &'a LocalMemory,
+    pub feedback: Option<&'a str>,
+    pub feedback_is_error: bool,
+    pub speech_status: &'a [(String, String)],
+    pub running_apps: &'a [String],
+    pub app_notes_json: Option<&'a str>,
+}
+
 #[derive(Serialize)]
 struct StatePayload<'a> {
     #[serde(rename = "type")]
     kind: &'static str,
     view: &'a str,
+    conn_status: &'a str,
+    conn_detail: Option<&'a str>,
+    sending_text: &'a str,
     status_label: &'a str,
     badge: String,
     active: bool,
     listening: bool,
+    live_on: bool,
+    live_detail: Option<&'a str>,
     mode: &'a str,
     provider: &'a str,
     stt: &'a str,
@@ -76,17 +151,34 @@ struct StatePayload<'a> {
     ptt_shortcut: &'a str,
     private_app: Option<&'a str>,
     drive_consent: bool,
+    show_buddy: bool,
+    follow_cursor: bool,
+    drawing_on: bool,
+    memory_enabled: bool,
+    confirm_risky: bool,
+    countdown_s: u8,
+    voice_language: &'a str,
+    voice_rate: u8,
+    openai_compatible_base_url: Option<&'a str>,
     tray_registered: bool,
+    answer: Option<&'a str>,
+    answer_is_problem: bool,
+    answer_note: Option<&'a str>,
+    current_task: Option<&'a TaskRecord>,
+    recent_tasks: &'a [TaskRecord],
+    memory_preferences: &'a [String],
+    memory_tasks: &'a [String],
     feedback: Option<&'a str>,
     feedback_is_error: bool,
-    steps: &'a [String],
     presets: Vec<(String, String)>,
     stt_presets: Vec<(String, String)>,
+    speech_status: &'a [(String, String)],
+    running_apps: &'a [String],
+    app_notes_json: Option<&'a str>,
 }
 
 /// Build the model preset list, ensuring the user's currently selected model
-/// (e.g. `--provider ollama:gemma4:12b`) is always listed first if not already
-/// in `MODEL_PRESETS`.
+/// (e.g. `--provider openai-compatible:gh/claude-haiku-5.5`) is always listed first.
 pub fn build_presets(current_provider: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let trimmed = current_provider.trim();
@@ -119,13 +211,12 @@ impl GtkHost {
                 "-c",
                 "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk",
             ])
-            .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map_err(|e| format!("GTK3 probe failed: {e}"))?;
+            .map_err(|e| format!("failed to probe {python} for GTK3: {e}"))?;
         if !check.success() {
-            return Err("python3-gi / gir1.2-gtk-3.0 not available".into());
+            return Err("PyGObject GTK3 (python3-gi + gir1.2-gtk-3.0) is not available".into());
         }
 
         let mut child = Command::new(python)
@@ -134,17 +225,23 @@ impl GtkHost {
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("failed to launch GTK3 UI: {e}"))?;
+            .map_err(|e| format!("failed to spawn GTK3 UI: {e}"))?;
 
-        let stdin = child.stdin.take().ok_or("GTK3 UI missing stdin")?;
-        let stdout = child.stdout.take().ok_or("GTK3 UI missing stdout")?;
+        let stdin = child.stdin.take().ok_or("missing GTK3 child stdin")?;
+        let stdout = child.stdout.take().ok_or("missing GTK3 child stdout")?;
         let (tx, rx) = mpsc::channel();
+
         std::thread::Builder::new()
             .name("freefall-gtk-ipc".into())
             .spawn(move || {
                 let reader = BufReader::new(stdout);
-                for line in reader.lines().map_while(Result::ok) {
-                    if let Ok(ev) = serde_json::from_str::<GtkEvent>(&line)
+                for line in reader.lines() {
+                    let Ok(text) = line else { break };
+                    let trimmed = text.trim();
+                    if trimmed.is_empty() {
+                        continue;
+                    }
+                    if let Ok(ev) = serde_json::from_str::<GtkEvent>(trimmed)
                         && tx.send(ev).is_err()
                     {
                         break;
@@ -152,7 +249,7 @@ impl GtkHost {
                 }
                 let _ = tx.send(GtkEvent::Quit);
             })
-            .map_err(|e| format!("failed to spawn GTK3 reader thread: {e}"))?;
+            .map_err(|e| format!("failed to spawn GTK3 IPC reader: {e}"))?;
 
         Ok(Self { child, stdin, rx })
     }
@@ -165,40 +262,53 @@ impl GtkHost {
         out
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn send_state(
-        &mut self,
-        view: &str,
-        ctrl: &AppController,
-        settings: &AppSettings,
-        listening: bool,
-        tray_registered: bool,
-        feedback: Option<&str>,
-        feedback_is_error: bool,
-    ) {
+    pub fn send_state(&mut self, snap: &UiSnapshot<'_>) {
         let payload = StatePayload {
             kind: "state",
-            view,
-            status_label: ctrl.status.label(),
-            badge: ctrl.indicator().badge_text(),
-            active: ctrl.status.is_active(),
-            listening,
-            mode: ctrl.mode.as_str(),
-            provider: &settings.provider,
-            stt: &settings.stt,
-            speak_replies: settings.speak_replies,
-            ptt_shortcut: &settings.ptt_shortcut,
-            private_app: ctrl.private_app.as_deref(),
-            drive_consent: ctrl.drive_consent,
-            tray_registered,
-            feedback,
-            feedback_is_error,
-            steps: &ctrl.steps,
-            presets: build_presets(&settings.provider),
+            view: snap.view,
+            conn_status: snap.conn_status,
+            conn_detail: snap.conn_detail,
+            sending_text: snap.sending_text,
+            status_label: snap.ctrl.status.label(),
+            badge: snap.ctrl.indicator().badge_text(),
+            active: snap.ctrl.status.is_active(),
+            listening: snap.listening,
+            live_on: snap.live_on,
+            live_detail: snap.live_detail,
+            mode: snap.ctrl.mode.as_str(),
+            provider: &snap.settings.provider,
+            stt: &snap.settings.stt,
+            speak_replies: snap.settings.speak_replies,
+            ptt_shortcut: &snap.settings.ptt_shortcut,
+            private_app: snap.ctrl.private_app.as_deref(),
+            drive_consent: snap.ctrl.drive_consent,
+            show_buddy: snap.settings.show_buddy,
+            follow_cursor: snap.settings.follow_cursor,
+            drawing_on: snap.settings.drawing_on,
+            memory_enabled: snap.settings.memory_enabled,
+            confirm_risky: snap.settings.confirm_risky,
+            countdown_s: snap.settings.countdown_s,
+            voice_language: &snap.settings.voice_language,
+            voice_rate: snap.settings.voice_rate,
+            openai_compatible_base_url: snap.settings.openai_compatible_base_url.as_deref(),
+            tray_registered: snap.tray_registered,
+            answer: snap.answer,
+            answer_is_problem: snap.answer_is_problem,
+            answer_note: snap.answer_note,
+            current_task: snap.current_task,
+            recent_tasks: snap.recent_tasks,
+            memory_preferences: &snap.memory.preferences,
+            memory_tasks: &snap.memory.tasks,
+            feedback: snap.feedback,
+            feedback_is_error: snap.feedback_is_error,
+            presets: build_presets(&snap.settings.provider),
             stt_presets: STT_PRESETS
                 .iter()
                 .map(|(l, s)| ((*l).to_string(), (*s).to_string()))
                 .collect(),
+            speech_status: snap.speech_status,
+            running_apps: snap.running_apps,
+            app_notes_json: snap.app_notes_json,
         };
         if let Ok(line) = serde_json::to_string(&payload) {
             let _ = writeln!(self.stdin, "{line}");
@@ -207,23 +317,34 @@ impl GtkHost {
     }
 
     pub fn send_confirm(&mut self, pending: &PendingConfirm) {
-        let payload = serde_json::json!({
+        let msg = json!({
             "type": "confirm",
             "confirm_id": pending.confirm_id,
             "summary": pending.summary,
             "timeout_s": pending.timeout.as_secs_f64(),
         });
+        let _ = writeln!(self.stdin, "{msg}");
+        let _ = self.stdin.flush();
+    }
+
+    pub fn send_overlay_event(&mut self, payload: &serde_json::Value) {
         let _ = writeln!(self.stdin, "{payload}");
         let _ = self.stdin.flush();
     }
 
+    pub fn send_open_window(&mut self, which: &str) {
+        let msg = json!({ "type": "open_window", "window": which });
+        let _ = writeln!(self.stdin, "{msg}");
+        let _ = self.stdin.flush();
+    }
+
     pub fn send_toggle_visible(&mut self) {
-        let _ = writeln!(self.stdin, "{{\"type\":\"toggle_visible\"}}");
+        let _ = writeln!(self.stdin, r#"{{"type":"toggle_visible"}}"#);
         let _ = self.stdin.flush();
     }
 
     pub fn stop(&mut self) {
-        let _ = writeln!(self.stdin, "{{\"type\":\"quit\"}}");
+        let _ = writeln!(self.stdin, r#"{{"type":"quit"}}"#);
         let _ = self.stdin.flush();
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -244,20 +365,28 @@ mod tests {
     fn build_presets_keeps_custom_ollama_model_at_top() {
         let presets = build_presets("ollama:gemma4:12b");
         assert_eq!(presets[0].1, "ollama:gemma4:12b");
-        assert!(presets.iter().any(|(_, s)| s == "fake:demo"));
+        assert!(presets.len() == MODEL_PRESETS.len() + 1);
+
+        let standard = build_presets("fake:demo");
+        assert_eq!(standard.len(), MODEL_PRESETS.len());
     }
 
     #[test]
     fn gtk_events_deserialize_cleanly() {
-        let ev: GtkEvent = serde_json::from_str(r#"{"type":"submit","prompt":"scroll down"}"#).unwrap();
+        let ev: GtkEvent = serde_json::from_str(r#"{"type":"submit","prompt":"open firefox"}"#).unwrap();
         assert_eq!(
             ev,
             GtkEvent::Submit {
-                prompt: "scroll down".into()
+                prompt: "open firefox".into(),
+                replay: false
             }
         );
+
+        let live: GtkEvent = serde_json::from_str(r#"{"type":"toggle_live","on":true}"#).unwrap();
+        assert_eq!(live, GtkEvent::ToggleLive { on: true });
+
         let save: GtkEvent = serde_json::from_str(
-            r#"{"type":"save_settings","provider":"ollama:gemma4:12b","private_app":"Firefox","allow_drive":true,"api_key":""}"#,
+            r#"{"type":"save_settings","provider":"openai-compatible:gh/claude-haiku-5.5","stt":"whisper:small","private_app":"","allow_drive":true,"speak_replies":true,"api_key":""}"#,
         )
         .unwrap();
         assert!(matches!(save, GtkEvent::SaveSettings { allow_drive: true, .. }));

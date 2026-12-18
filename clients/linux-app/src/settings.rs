@@ -29,6 +29,22 @@ pub const STT_PRESETS: [(&str, &str); 5] = [
     ("Off (text only)", "off"),
 ];
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_countdown() -> u8 {
+    5
+}
+
+fn default_voice_language() -> String {
+    "auto".into()
+}
+
+fn default_voice_rate() -> u8 {
+    50
+}
+
 /// Non-secret user preferences stored at `~/.config/freefall/linux-app.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -43,6 +59,24 @@ pub struct AppSettings {
     pub ptt_shortcut: String,
     pub disclosure_accepted: bool,
     pub onboarding_done: bool,
+    #[serde(default = "default_true")]
+    pub show_buddy: bool,
+    #[serde(default = "default_true")]
+    pub follow_cursor: bool,
+    #[serde(default = "default_true")]
+    pub drawing_on: bool,
+    #[serde(default)]
+    pub memory_enabled: bool,
+    #[serde(default = "default_true")]
+    pub confirm_risky: bool,
+    #[serde(default = "default_countdown")]
+    pub countdown_s: u8,
+    #[serde(default = "default_voice_language")]
+    pub voice_language: String,
+    #[serde(default = "default_voice_rate")]
+    pub voice_rate: u8,
+    #[serde(default)]
+    pub openai_compatible_base_url: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -57,6 +91,15 @@ impl Default for AppSettings {
             ptt_shortcut: "Ctrl+Space".into(),
             disclosure_accepted: false,
             onboarding_done: false,
+            show_buddy: true,
+            follow_cursor: true,
+            drawing_on: true,
+            memory_enabled: false,
+            confirm_risky: true,
+            countdown_s: 5,
+            voice_language: "auto".into(),
+            voice_rate: 50,
+            openai_compatible_base_url: None,
         }
     }
 }
@@ -114,7 +157,12 @@ impl AppSettings {
     /// Build a `BrainLaunchSpec` combining non-secret preferences with API keys
     /// loaded directly from the Secret Service keyring (never from disk).
     pub fn to_brain_spec(&self, port: Option<u16>, secrets: Option<&dyn SecretStore>) -> BrainLaunchSpec {
-        let secret_env = secrets.map(SecretStore::load_env_map).unwrap_or_default();
+        let mut secret_env = secrets.map(SecretStore::load_env_map).unwrap_or_default();
+        if let Some(url) = self.openai_compatible_base_url.as_deref().map(str::trim)
+            && !url.is_empty()
+        {
+            secret_env.insert("FREEFALL_OPENAI_COMPATIBLE_BASE_URL".into(), url.into());
+        }
         BrainLaunchSpec {
             python: None,
             provider: Some(self.provider.clone()),

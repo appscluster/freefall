@@ -5,8 +5,13 @@ pub mod brain;
 pub mod confirm_ui;
 pub mod draw;
 pub mod gtk_host;
+#[cfg(target_os = "linux")]
+mod gtk_loop;
+pub mod history;
 pub mod overlay;
 pub mod secrets;
+#[cfg(target_os = "linux")]
+pub mod session_worker;
 pub mod settings;
 pub mod state;
 pub mod tray;
@@ -401,24 +406,24 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-struct InteractiveContext {
-    args: AppArgs,
-    brain_url: String,
-    owner_token: Option<String>,
-    ctrl: AppController,
-    settings: AppSettings,
-    settings_path: Option<std::path::PathBuf>,
-    onboarding: OnboardingFlow,
-    secret_store: Box<dyn SecretStore>,
-    tray: TrayHandle,
-    tray_rx: Receiver<TrayAction>,
-    supervisor: Option<BrainSupervisor>,
+pub(crate) struct InteractiveContext {
+    pub(crate) args: AppArgs,
+    pub(crate) brain_url: String,
+    pub(crate) owner_token: Option<String>,
+    pub(crate) ctrl: AppController,
+    pub(crate) settings: AppSettings,
+    pub(crate) settings_path: Option<std::path::PathBuf>,
+    pub(crate) onboarding: OnboardingFlow,
+    pub(crate) secret_store: Box<dyn SecretStore>,
+    pub(crate) tray: TrayHandle,
+    pub(crate) tray_rx: Receiver<TrayAction>,
+    pub(crate) supervisor: Option<BrainSupervisor>,
 }
 
 #[cfg(target_os = "linux")]
 fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
     match gtk_host::GtkHost::try_spawn() {
-        Ok(gtk) => run_gtk_loop(ctx, gtk),
+        Ok(gtk) => gtk_loop::run_gtk_loop(ctx, gtk),
         Err(reason) => {
             eprintln!("note: native GTK3 UI unavailable ({reason}); falling back to X11 popover");
             run_x11_fallback_loop(ctx)
@@ -427,24 +432,24 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
-struct LocalSpeaker {
+pub(crate) struct LocalSpeaker {
     child: Option<std::process::Child>,
 }
 
 #[cfg(target_os = "linux")]
 impl LocalSpeaker {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self { child: None }
     }
 
-    fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
         }
     }
 
-    fn speak(&mut self, text: &str) {
+    pub(crate) fn speak(&mut self, text: &str) {
         self.stop();
         let trimmed = text.trim();
         if trimmed.is_empty() {
@@ -470,208 +475,7 @@ impl Drop for LocalSpeaker {
 }
 
 #[cfg(target_os = "linux")]
-struct VoiceRequest {
-    brain_url: String,
-    owner_token: Option<String>,
-    samples: Vec<i16>,
-    mode: Mode,
-    drive_consent: bool,
-    private: Option<String>,
-    fake: bool,
-    speak: bool,
-    confirm_bridge: Option<ConfirmBridge>,
-    draw_bridge: Option<DrawBridge>,
-}
-
-#[cfg(target_os = "linux")]
-fn spawn_voice_worker(req: VoiceRequest) -> ActiveRun {
-    use freefall_client_core::privacy::CaptureScope;
-    use freefall_client_core::protocol::BrainEvent;
-    use freefall_client_core::transport::WsTransport;
-    use freefall_client_core::{Client, ClientConfig};
-    use freefall_linux::audio::{AudioPlayback, CHUNK_SAMPLES};
-
-    let cancel = Arc::new(AtomicBool::new(false));
-    let cancel_worker = cancel.clone();
-    let (tx, rx): (Sender<WorkerEvent>, Receiver<WorkerEvent>) = mpsc::channel();
-
-    std::thread::spawn(move || {
-        let run = || -> Result<(), String> {
-            let backends_and_monitor = if req.fake {
-                (fakes::backends(req.private.as_ref().map(|_| FAKE_TARGET)).0, None, None)
-            } else {
-                let real = freefall_linux::real_backends(req.mode, req.private.as_deref())?;
-                let mon = freefall_linux::require_monitor(req.mode, real.monitor)
-                    .map_err(|why| freefall_linux::with_cause(why, real.monitor_error))?;
-                (real.backends, real.target, Some(mon))
-            };
-            let (backends, target, mut monitor) = backends_and_monitor;
-            let mut cfg = ClientConfig::new(APP_CLIENT_NAME);
-            cfg.owner_token = req.owner_token;
-            cfg.mode = req.mode;
-            cfg.drive_consent = req.drive_consent;
-            cfg.voice_out_capable = req.speak;
-            cfg.draw_capable = req.draw_bridge.is_some();
-            if let Some(name) = req.private {
-                cfg.scope = CaptureScope::Private {
-                    display: 1,
-                    binding: target.unwrap_or(FAKE_TARGET),
-                    name,
-                };
-            }
-            let transport = WsTransport::connect(&req.brain_url, Duration::from_secs(5))?;
-            let mut client = Client::new(cfg, transport, backends);
-            let started = Instant::now();
-            let fired = Arc::new(AtomicBool::new(false));
-            let cancel_poll = cancel_worker.clone();
-            let non_acting = matches!(req.mode, Mode::DryRun | Mode::Guide);
-            client.set_user_monitor(Box::new(move || {
-                let mut evs = monitor.as_mut().map(|m| m.drain()).unwrap_or_default();
-                if non_acting {
-                    evs.retain(|e| {
-                        matches!(
-                            e.kind,
-                            freefall_client_core::safety::UserEventKind::KeyDown { escape: true }
-                        )
-                    });
-                }
-                if cancel_poll.load(Ordering::SeqCst) && !fired.swap(true, Ordering::SeqCst) {
-                    evs.extend(freefall_linux::monitor::stop_events(started.elapsed().as_secs_f64()));
-                }
-                evs
-            }));
-            if let Some(cb) = req.confirm_bridge.as_ref() {
-                client.set_confirm_handler(cb.handler());
-            }
-            if let Some(db) = req.draw_bridge.as_ref() {
-                let hooks = db.hooks();
-                client.set_draw_handler(hooks.handler);
-                client.set_draw_clear_handler(hooks.clear);
-            }
-            let playback = if req.speak {
-                AudioPlayback::new()
-                    .ok()
-                    .map(|p| std::rc::Rc::new(std::cell::RefCell::new(p)))
-            } else {
-                None
-            };
-            if let Some(pb) = &playback {
-                let pb_cb = pb.clone();
-                client.set_voice_out(Box::new(move |samples| {
-                    let _ = pb_cb.borrow_mut().write_pcm16(samples);
-                }));
-            }
-
-            client.start(Duration::from_secs(5))?;
-            let frame_deadline = Instant::now() + Duration::from_secs(5);
-            while !client.capture_once()? {
-                if Instant::now() >= frame_deadline {
-                    return Err("could not capture a screen frame for voice request".into());
-                }
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            let _ = tx.send(WorkerEvent::Line(format!(
-                "Sent {:.1}s of voice audio — transcribing...",
-                req.samples.len() as f64 / freefall_linux::audio::SAMPLE_RATE as f64
-            )));
-            for chunk in req.samples.chunks(CHUNK_SAMPLES) {
-                client.send_audio_pcm16(chunk)?;
-            }
-            client.end_audio()?;
-
-            let deadline = Instant::now() + Duration::from_secs(120);
-            let mut last_frame = Instant::now();
-            let mut emitted_results = 0usize;
-            let mut emitted_said = 0usize;
-            let mut emitted_labels = 0usize;
-            let mut heard_printed = false;
-            let mut user_interrupted = false;
-            while Instant::now() < deadline {
-                client.poll_user()?;
-                if client.stopped() {
-                    if let Some(pb) = &playback {
-                        pb.borrow_mut().stop();
-                    }
-                    return Ok(());
-                }
-                let ev = client.pump(Duration::from_millis(75))?;
-                while emitted_results < client.results.len() {
-                    let r = &client.results[emitted_results];
-                    emitted_results += 1;
-                    let detail = r.error.as_deref().unwrap_or_default();
-                    if detail.contains("interrupted by the user") {
-                        user_interrupted = true;
-                        let _ = tx.send(WorkerEvent::Line(
-                            "Paused: you moved the mouse or pressed a key.".into(),
-                        ));
-                    } else if detail.is_empty() {
-                        let _ = tx.send(WorkerEvent::Line(format!(
-                            "Step {} ({})",
-                            emitted_results,
-                            if r.ok { "ok" } else { "failed" }
-                        )));
-                    } else {
-                        let _ = tx.send(WorkerEvent::Line(format!("Step {}: {detail}", emitted_results)));
-                    }
-                }
-                while emitted_said < client.said.len() {
-                    let _ = tx.send(WorkerEvent::Line(format!("say: {}", client.said[emitted_said])));
-                    emitted_said += 1;
-                }
-                while emitted_labels < client.labels.len() {
-                    let lbl = client.labels[emitted_labels].trim().to_string();
-                    emitted_labels += 1;
-                    if !lbl.is_empty() {
-                        let _ = tx.send(WorkerEvent::Line(format!("status: {lbl}")));
-                    }
-                }
-                match ev {
-                    Some(BrainEvent::TaskUpdated(t)) => {
-                        if !heard_printed && !t.title.trim().is_empty() {
-                            heard_printed = true;
-                            let _ = tx.send(WorkerEvent::Line(format!("Heard: \"{}\"", t.title.trim())));
-                        }
-                        if t.state == "done" {
-                            return Ok(());
-                        }
-                        if t.state == "stopped" {
-                            if user_interrupted {
-                                return Err("Paused — you moved your mouse or pressed a key (takeover).".into());
-                            }
-                            return Err("Task stopped.".into());
-                        }
-                    }
-                    Some(BrainEvent::Error(e)) => return Err(e.message),
-                    _ => {}
-                }
-                if last_frame.elapsed() >= Duration::from_secs(1) {
-                    let _ = client.capture_once();
-                    last_frame = Instant::now();
-                }
-            }
-            Err("timed out before the voice task ended".into())
-        };
-
-        let result = run();
-        if cancel_worker.load(Ordering::SeqCst) {
-            let _ = tx.send(WorkerEvent::Stopped);
-        } else {
-            match result {
-                Ok(()) => {
-                    let _ = tx.send(WorkerEvent::Done("voice task finished".into()));
-                }
-                Err(e) => {
-                    let _ = tx.send(WorkerEvent::Failed(e));
-                }
-            }
-        }
-    });
-
-    ActiveRun { cancel, rx }
-}
-
-#[cfg(target_os = "linux")]
-fn start_global_ptt_monitor() -> freefall_linux::monitor::ChannelMonitor {
+pub(crate) fn start_global_ptt_monitor() -> freefall_linux::monitor::ChannelMonitor {
     use freefall_linux::display::{self, DisplayServer};
     use freefall_linux::monitor::ChannelMonitor;
 
@@ -682,524 +486,6 @@ fn start_global_ptt_monitor() -> freefall_linux::monitor::ChannelMonitor {
         DisplayServer::None => false,
     };
     if started { mon } else { ChannelMonitor::idle() }
-}
-
-#[cfg(target_os = "linux")]
-fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(), String> {
-    use crate::confirm_ui::{ConfirmBridge, ConfirmOutcome, ConfirmPillState};
-    use crate::gtk_host::GtkEvent;
-    use crate::overlay::OverlayHost;
-    use crate::state::AppStatus;
-    use freefall_linux::audio::AudioCapture;
-    use freefall_linux::monitor::PttEvent;
-
-    let InteractiveContext {
-        args,
-        mut brain_url,
-        mut owner_token,
-        mut ctrl,
-        mut settings,
-        settings_path,
-        mut onboarding,
-        mut secret_store,
-        tray,
-        tray_rx,
-        mut supervisor,
-    } = ctx;
-
-    let mut view = if onboarding.step == OnboardingStep::Done {
-        "ask"
-    } else {
-        "onboarding"
-    };
-    let mut feedback: Option<String> = None;
-    let mut feedback_is_error = false;
-
-    let (confirm_bridge, confirm_rx) = ConfirmBridge::new();
-    let draw_bridge = DrawBridge::new();
-    let mut confirm_pill = ConfirmPillState::default();
-    let mut overlay = OverlayHost::try_create();
-    let mut active_run: Option<ActiveRun> = None;
-    let mut ptt_monitor = start_global_ptt_monitor();
-    let mut mic: Option<AudioCapture> = None;
-    let mut recorded_pcm: Vec<i16> = Vec::new();
-    let mut speaker = LocalSpeaker::new();
-
-    gtk.send_state(
-        view,
-        &ctrl,
-        &settings,
-        false,
-        tray.is_registered(),
-        feedback.as_deref(),
-        feedback_is_error,
-    );
-
-    loop {
-        let now = Instant::now();
-        let mut dirty = false;
-
-        // Global Ctrl+Space push-to-talk (and global Esc-twice cancel) from any app.
-        let _ = ptt_monitor.drain();
-        let ptt_events = ptt_monitor.drain_ptt();
-        for pev in ptt_events {
-            dirty = true;
-            match pev {
-                PttEvent::Pressed => {
-                    speaker.stop();
-                    if mic.is_none() && active_run.is_none() {
-                        if settings.stt == "off" {
-                            feedback = Some("Voice is off — pick a speech model (Parakeet v3) in Settings.".into());
-                            feedback_is_error = false;
-                        } else {
-                            match AudioCapture::start() {
-                                Ok(cap) => {
-                                    recorded_pcm.clear();
-                                    mic = Some(cap);
-                                    ctrl.status = AppStatus::Listening;
-                                    ctrl.push_step("Listening... (release Ctrl+Space or click Stop Mic)");
-                                    feedback = None;
-                                    feedback_is_error = false;
-                                }
-                                Err(e) => {
-                                    feedback = Some(format!("Microphone error: {e}"));
-                                    feedback_is_error = true;
-                                }
-                            }
-                        }
-                    }
-                }
-                PttEvent::Released => {
-                    if let Some(mut cap) = mic.take() {
-                        for chunk in cap.drain() {
-                            recorded_pcm.extend_from_slice(&chunk);
-                        }
-                        cap.stop();
-                        let samples = std::mem::take(&mut recorded_pcm);
-                        if samples.len() < 2400 {
-                            ctrl.status = AppStatus::Idle;
-                            feedback = Some("Hold Talk / Ctrl+Space slightly longer while speaking.".into());
-                            feedback_is_error = false;
-                        } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
-                            ctrl.status = AppStatus::Idle;
-                            view = "onboarding";
-                            feedback = Some("Accept the privacy disclosure first.".into());
-                            feedback_is_error = false;
-                        } else {
-                            ctrl.status = AppStatus::Thinking;
-                            active_run = Some(spawn_voice_worker(VoiceRequest {
-                                brain_url: brain_url.clone(),
-                                owner_token: owner_token.clone(),
-                                samples,
-                                mode: ctrl.mode,
-                                drive_consent: ctrl.drive_consent,
-                                private: ctrl.private_app.clone(),
-                                fake: args.fake,
-                                speak: settings.speak_replies,
-                                confirm_bridge: Some(confirm_bridge.clone()),
-                                draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
-                            }));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(cap) = &mic {
-            for chunk in cap.drain() {
-                recorded_pcm.extend_from_slice(&chunk);
-            }
-        }
-
-        while let Ok(pending) = confirm_rx.try_recv() {
-            ctrl.status = AppStatus::Paused(pending.summary.clone());
-            gtk.send_confirm(&pending);
-            confirm_pill.show(pending);
-            dirty = true;
-        }
-        if let Some(ConfirmOutcome::TimedOut) = confirm_pill.tick(now) {
-            ctrl.push_step("Confirmation timed out (denied)");
-            dirty = true;
-        }
-        for (cx, cy) in overlay.poll_clicks() {
-            if let Some(outcome) = confirm_pill.click(cx, cy, now) {
-                match outcome {
-                    ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
-                    ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
-                    ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
-                }
-                dirty = true;
-            }
-        }
-
-        while let Ok(action) = tray_rx.try_recv() {
-            match action {
-                TrayAction::TogglePopover => {
-                    gtk.send_toggle_visible();
-                }
-                TrayAction::StopTask => {
-                    speaker.stop();
-                    if let Some(mut cap) = mic.take() {
-                        cap.stop();
-                        recorded_pcm.clear();
-                    }
-                    confirm_pill.deny();
-                    if let Some(run) = &active_run {
-                        run.cancel.store(true, Ordering::SeqCst);
-                    } else if ctrl.status.is_active() {
-                        ctrl.mark_stopped();
-                    }
-                    dirty = true;
-                }
-            }
-        }
-
-        for ev in gtk.poll_events() {
-            dirty = true;
-            match ev {
-                GtkEvent::Ready | GtkEvent::Hidden => {}
-                GtkEvent::Quit => {
-                    speaker.stop();
-                    if let Some(mut cap) = mic.take() {
-                        cap.stop();
-                    }
-                    confirm_pill.deny();
-                    if let Some(run) = &active_run {
-                        run.cancel.store(true, Ordering::SeqCst);
-                    }
-                    if let Some(sup) = supervisor.as_mut() {
-                        sup.stop();
-                    }
-                    gtk.stop();
-                    return Ok(());
-                }
-                GtkEvent::ToggleMic => {
-                    speaker.stop();
-                    if let Some(mut cap) = mic.take() {
-                        for chunk in cap.drain() {
-                            recorded_pcm.extend_from_slice(&chunk);
-                        }
-                        cap.stop();
-                        let samples = std::mem::take(&mut recorded_pcm);
-                        if samples.len() < 2400 {
-                            ctrl.status = AppStatus::Idle;
-                            feedback = Some("Recording too short — click Talk, speak, then click Send Voice.".into());
-                            feedback_is_error = false;
-                        } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
-                            ctrl.status = AppStatus::Idle;
-                            view = "onboarding";
-                            feedback = Some("Accept the privacy disclosure first.".into());
-                            feedback_is_error = false;
-                        } else {
-                            ctrl.status = AppStatus::Thinking;
-                            active_run = Some(spawn_voice_worker(VoiceRequest {
-                                brain_url: brain_url.clone(),
-                                owner_token: owner_token.clone(),
-                                samples,
-                                mode: ctrl.mode,
-                                drive_consent: ctrl.drive_consent,
-                                private: ctrl.private_app.clone(),
-                                fake: args.fake,
-                                speak: settings.speak_replies,
-                                confirm_bridge: Some(confirm_bridge.clone()),
-                                draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
-                            }));
-                        }
-                    } else if active_run.is_some() {
-                        feedback = Some("Stop the current task before starting a voice recording.".into());
-                        feedback_is_error = false;
-                    } else if settings.stt == "off" {
-                        feedback = Some("Voice is off — pick a speech model (Parakeet v3) in Settings.".into());
-                        feedback_is_error = false;
-                    } else {
-                        match AudioCapture::start() {
-                            Ok(cap) => {
-                                recorded_pcm.clear();
-                                mic = Some(cap);
-                                ctrl.status = AppStatus::Listening;
-                                ctrl.push_step("Listening... speak now, then click Send Voice (or Cancel)");
-                                feedback = None;
-                                feedback_is_error = false;
-                            }
-                            Err(e) => {
-                                feedback = Some(format!("Microphone error: {e}"));
-                                feedback_is_error = true;
-                            }
-                        }
-                    }
-                }
-                GtkEvent::TestSpeak => {
-                    speaker.speak("Freefall voice output is ready on Linux.");
-                    feedback = Some("Playing local test reply (Esc cancels).".into());
-                    feedback_is_error = false;
-                }
-                GtkEvent::Stop => {
-                    speaker.stop();
-                    let was_listening = if let Some(mut cap) = mic.take() {
-                        cap.stop();
-                        recorded_pcm.clear();
-                        true
-                    } else {
-                        false
-                    };
-                    confirm_pill.deny();
-                    if let Some(run) = &active_run {
-                        run.cancel.store(true, Ordering::SeqCst);
-                        feedback = Some("Stopping task...".into());
-                    } else {
-                        if ctrl.status.is_active() {
-                            ctrl.mark_stopped();
-                        }
-                        feedback = Some(if was_listening {
-                            "Cancelled voice recording.".into()
-                        } else {
-                            "Stopped.".into()
-                        });
-                    }
-                    feedback_is_error = false;
-                }
-                GtkEvent::Escape { double } => {
-                    speaker.stop();
-                    if let Some(mut cap) = mic.take() {
-                        cap.stop();
-                        recorded_pcm.clear();
-                        ctrl.status = AppStatus::Idle;
-                        feedback = Some("Cancelled voice recording (Esc).".into());
-                        feedback_is_error = false;
-                    }
-                    if confirm_pill.deny().is_some() {
-                        ctrl.push_step("Confirmation cancelled (Esc)");
-                    }
-                    if draw_bridge.clear_all().is_some() {
-                        ctrl.push_step("Cleared Guide drawings (Esc)");
-                    }
-                    if double {
-                        if let Some(run) = &active_run {
-                            run.cancel.store(true, Ordering::SeqCst);
-                        } else if ctrl.status.is_active() {
-                            ctrl.mark_stopped();
-                        }
-                        feedback = Some("Stopped (Esc twice)".into());
-                        feedback_is_error = false;
-                    }
-                }
-                GtkEvent::SetMode { mode } => {
-                    if let Some(parsed) = Mode::parse(&mode) {
-                        match ctrl.set_mode(parsed) {
-                            Ok(()) => {
-                                feedback = None;
-                                feedback_is_error = false;
-                            }
-                            Err(e) => {
-                                feedback = Some(e);
-                                feedback_is_error = false;
-                            }
-                        }
-                    }
-                }
-                GtkEvent::SetPrivate { app } => {
-                    let trimmed = app.trim().to_string();
-                    let next = (!trimmed.is_empty()).then_some(trimmed);
-                    settings.private_app = next.clone();
-                    ctrl.private_app = next;
-                }
-                GtkEvent::AcceptOnboarding { provider } => {
-                    let chosen = provider.trim();
-                    if !chosen.is_empty() {
-                        settings.provider = chosen.to_string();
-                    }
-                    onboarding.accept_disclosure(&mut settings);
-                    if let Some(path) = &settings_path {
-                        let _ = settings.save(path);
-                    }
-                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
-                    if let Some(sup) = supervisor.as_mut() {
-                        let spec = settings.to_brain_spec(args.port, Some(secret_store.as_ref()));
-                        match sup.restart(spec) {
-                            Ok(()) => {
-                                brain_url = sup.brain_url().to_string();
-                                owner_token = sup.owner_token().map(str::to_string);
-                                feedback = None;
-                                feedback_is_error = false;
-                            }
-                            Err(e) => {
-                                feedback = Some(format!("Brain restart failed: {e}"));
-                                feedback_is_error = true;
-                            }
-                        }
-                    }
-                    view = "ask";
-                }
-                GtkEvent::SaveSettings {
-                    provider,
-                    stt,
-                    private_app,
-                    allow_drive,
-                    speak_replies,
-                    api_key,
-                } => {
-                    let p = provider.trim();
-                    if !p.is_empty() {
-                        settings.provider = p.to_string();
-                        if is_local_vision_provider(&settings.provider) {
-                            freefall_linux::pixels::set_frame_width(1280);
-                        }
-                    }
-                    let stt_trim = stt.trim();
-                    if !stt_trim.is_empty() {
-                        settings.stt = stt_trim.to_string();
-                    }
-                    let priv_trim = private_app.trim().to_string();
-                    settings.private_app = (!priv_trim.is_empty()).then_some(priv_trim);
-                    settings.allow_drive = allow_drive;
-                    settings.speak_replies = speak_replies;
-                    ctrl.drive_consent = allow_drive;
-                    ctrl.private_app = settings.private_app.clone();
-                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
-
-                    let key_pair = if api_key.trim().is_empty() {
-                        None
-                    } else {
-                        Some((settings.provider.as_str(), api_key.as_str()))
-                    };
-                    let saved = if let Some(path) = &settings_path {
-                        settings::apply_settings_and_key(&settings, path, key_pair, args.port, secret_store.as_mut())
-                    } else {
-                        if let Some((vendor, sec)) = key_pair {
-                            secret_store.set_key(vendor, sec)?;
-                        }
-                        Ok(settings.to_brain_spec(args.port, Some(secret_store.as_ref())))
-                    };
-                    match saved {
-                        Ok(new_spec) => {
-                            if let Some(sup) = supervisor.as_mut() {
-                                match sup.restart(new_spec) {
-                                    Ok(()) => {
-                                        brain_url = sup.brain_url().to_string();
-                                        owner_token = sup.owner_token().map(str::to_string);
-                                        feedback = Some("Saved settings and restarted brain.".into());
-                                        feedback_is_error = false;
-                                    }
-                                    Err(e) => {
-                                        feedback = Some(format!("Brain restart failed: {e}"));
-                                        feedback_is_error = true;
-                                    }
-                                }
-                            } else {
-                                feedback = Some("Saved settings (using external brain).".into());
-                                feedback_is_error = false;
-                            }
-                        }
-                        Err(e) => {
-                            feedback = Some(e);
-                            feedback_is_error = true;
-                        }
-                    }
-                }
-                GtkEvent::ConfirmReply { approved, .. } => {
-                    if let Some(outcome) = confirm_pill.resolve_explicit(approved, now) {
-                        match outcome {
-                            ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
-                            ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
-                            ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
-                        }
-                    }
-                }
-                GtkEvent::Submit { prompt } => {
-                    if ctrl.status.is_active() {
-                        feedback = Some("A task is already running. Click Stop first.".into());
-                        feedback_is_error = false;
-                    } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
-                        view = "onboarding";
-                        feedback = Some("Accept the privacy disclosure first.".into());
-                        feedback_is_error = false;
-                    } else if ctrl.mode == Mode::Background && ctrl.private_app.is_none() {
-                        feedback = Some("Enter a Target app name above (e.g. Firefox) for Background mode.".into());
-                        feedback_is_error = false;
-                    } else {
-                        match ctrl.submit_task(&prompt) {
-                            Ok(submitted) => {
-                                feedback = None;
-                                feedback_is_error = false;
-                                active_run = Some(spawn_task_worker(TaskRequest {
-                                    brain_url: brain_url.clone(),
-                                    owner_token: owner_token.clone(),
-                                    prompt: submitted,
-                                    mode: ctrl.mode,
-                                    drive_consent: ctrl.drive_consent,
-                                    private: ctrl.private_app.clone(),
-                                    fake: args.fake,
-                                    yes: args.yes || settings.disclosure_accepted,
-                                    confirm_bridge: Some(confirm_bridge.clone()),
-                                    draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
-                                }));
-                                ctrl.push_step(format!("Capturing screen & thinking with {}...", settings.provider));
-                            }
-                            Err(e) => {
-                                feedback = Some(e);
-                                feedback_is_error = true;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut finished = false;
-        if let Some(run) = &active_run {
-            while let Ok(wev) = run.rx.try_recv() {
-                dirty = true;
-                match wev {
-                    WorkerEvent::Line(l) => {
-                        if settings.speak_replies
-                            && let Some(spoken) = l.trim().strip_prefix("say:")
-                        {
-                            speaker.speak(spoken);
-                        }
-                        if let Some(clean) = format_activity_line(&l) {
-                            ctrl.mark_working(clean);
-                        }
-                    }
-                    WorkerEvent::Done(s) => {
-                        ctrl.mark_done(s);
-                        feedback = None;
-                        feedback_is_error = false;
-                        finished = true;
-                    }
-                    WorkerEvent::Failed(e) => {
-                        ctrl.mark_error(&e);
-                        feedback = Some(e);
-                        feedback_is_error = true;
-                        finished = true;
-                    }
-                    WorkerEvent::Stopped => {
-                        ctrl.mark_stopped();
-                        feedback = Some("Task stopped.".into());
-                        feedback_is_error = false;
-                        finished = true;
-                    }
-                }
-            }
-        }
-        if finished {
-            active_run = None;
-        }
-
-        if dirty || confirm_pill.is_active() {
-            tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
-            gtk.send_state(
-                view,
-                &ctrl,
-                &settings,
-                mic.is_some(),
-                tray.is_registered(),
-                feedback.as_deref(),
-                feedback_is_error,
-            );
-            overlay.sync(&ctrl.status, &ctrl.indicator(), &confirm_pill, now);
-        }
-
-        std::thread::sleep(Duration::from_millis(25));
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -1515,7 +801,7 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
 }
 
 /// True for local OpenAI-compatible servers where 1280px frames cut vision latency dramatically.
-fn is_local_vision_provider(spec: &str) -> bool {
+pub(crate) fn is_local_vision_provider(spec: &str) -> bool {
     let lower = spec.trim().to_ascii_lowercase();
     lower.starts_with("ollama:") || lower.starts_with("lmstudio:") || lower.starts_with("vllm:")
 }

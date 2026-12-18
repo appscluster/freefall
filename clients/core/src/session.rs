@@ -399,6 +399,41 @@ impl<T: Transport> Client<T> {
         self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text }))
     }
 
+    pub fn send_text_opts(&mut self, text: &str, replay: bool) -> Result<(), String> {
+        if replay {
+            self.send(ev::INPUT_TEXT_APPEND, &json!({ "text": text, "replay": true }))
+        } else {
+            self.send_text(text)
+        }
+    }
+
+    pub fn send_memory(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::MEMORY_SET, &json!({ "text": text }))
+    }
+
+    pub fn send_answer_insert(&mut self, text: &str) -> Result<(), String> {
+        self.send(ev::ANSWER_INSERT, &json!({ "text": text }))
+    }
+
+    /// Clear a previous stop latch so a persistent desktop session can run new tasks.
+    pub fn reset_stop(&mut self) {
+        self.stopped = false;
+        self.arbiter.kill.reset();
+        self.queue.clear();
+        self.wake = None;
+    }
+
+    /// Map a frame-pixel coordinate from `frame_seq` (or the latest frame) into
+    /// global display coordinates, for the floating companion overlay.
+    pub fn frame_point_to_screen(&self, frame_seq: Option<u32>, x: f64, y: f64) -> Option<(f64, f64)> {
+        let m = frame_seq
+            .and_then(|seq| self.frames.iter().rev().find(|(s, _)| *s == seq).map(|(_, m)| *m))
+            .or_else(|| self.frames.back().map(|(_, m)| *m))?;
+        let sx = m.region[0] + (x / (m.frame[0].max(1) as f64)) * m.region[2];
+        let sy = m.region[1] + (y / (m.frame[1].max(1) as f64)) * m.region[3];
+        Some((sx, sy))
+    }
+
     /// Capture and send one frame if the scope allows it, then the target's
     /// element table (Private mode). Returns whether a frame was sent.
     pub fn capture_once(&mut self) -> Result<bool, String> {
