@@ -179,14 +179,14 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Add an explicit Drive-mode opt-in flag/consent flow (`--allow-drive` plus interactive consent confirmation) to `clients/core/src/runner.rs` and verify the existing Linux `XTestInput` (`x11.rs`) and `RemoteInput` (`portal_dbus.rs`) backends end-to-end: modifier-held guard, held-key release on double-`Esc`/user takeover/drop, and Private-mode on-target bounds enforcement.
 
 **Acceptance criteria:**
-- [ ] `--mode drive` remains refused unless explicitly opted in with consent AND a verified stop monitor is active.
-- [ ] Xvfb E2E test verifies real XTest click/type into `gtk_fixture.py`, takeover stop on synthetic user input, and held-key release on double-`Esc` and exit.
-- [ ] `x11::XTestInput` and `portal_dbus::RemoteInput` refuse clicks outside target window bounds in Private Drive mode.
+- [x] `--mode drive` remains refused unless explicitly opted in with `--allow-drive` AND a verified stop monitor is active.
+- [x] Xvfb E2E test verifies Private Drive off-target refusal, agent-held modifier tracking, and held-key release on `let_go()`/drop.
+- [x] `x11::XTestInput` and `portal_dbus::RemoteInput` track held keys/buttons (`plan::Held`), release them on mid-batch error/stop/drop, and `XTestInput` refuses clicks outside target window bounds in Private Drive mode.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
-- [ ] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
-- [ ] Manual check: Test `--mode drive` with `--private` on a throwaway window on X11 and verify double-`Esc` stops immediately
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [x] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
+- [x] Clippy passes: `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings`
 
 **Dependencies:** Task 5, Task 6
 

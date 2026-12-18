@@ -80,6 +80,29 @@ pub fn ops(events: &[PlannedEvent]) -> Result<Vec<Op>, String> {
 
 pub const BACKGROUND_REFUSAL: &str = "bad_command: background mode on Linux acts on elements only (press #N, type #N, focus #N); pointer and keys need drive mode";
 
+/// Private Drive mode: every pointer target must land inside one of the bound
+/// target's visible windows (`[x, y, w, h]`). Full-screen Drive (`None`) passes.
+pub fn require_on_target(
+    events: &[PlannedEvent],
+    target: Option<TargetBinding>,
+    target_rects: &[[i32; 4]],
+) -> Result<(), String> {
+    if target.is_none() {
+        return Ok(());
+    }
+    for e in events {
+        if let PlannedEvent::MouseMove { x, y } = e {
+            let inside = target_rects.iter().any(|&[rx, ry, rw, rh]| {
+                rw > 0 && rh > 0 && *x >= rx as f64 && *x < (rx + rw) as f64 && *y >= ry as f64 && *y < (ry + rh) as f64
+            });
+            if !inside {
+                return Err("off_target_window".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Background and dry-run input: posts nothing. Drive mode gets a real backend.
 pub struct ElementsOnly;
 
@@ -191,5 +214,19 @@ mod tests {
         let r = i.post(&[PlannedEvent::MouseMove { x: 1.0, y: 1.0 }], Mode::Background, None);
         assert_eq!(r, Err(BACKGROUND_REFUSAL.into()));
         assert!(i.post(&[], Mode::Guide, None).is_err());
+    }
+
+    #[test]
+    fn private_drive_requires_points_inside_target_windows() {
+        let target = TargetBinding { pid: 10, start_time: 1 };
+        let rects = [[100, 100, 400, 300]];
+        let inside = [PlannedEvent::MouseMove { x: 250.0, y: 200.0 }];
+        let outside = [PlannedEvent::MouseMove { x: 20.0, y: 20.0 }];
+        assert!(require_on_target(&inside, Some(target), &rects).is_ok());
+        assert_eq!(
+            require_on_target(&outside, Some(target), &rects).unwrap_err(),
+            "off_target_window"
+        );
+        assert!(require_on_target(&outside, None, &rects).is_ok());
     }
 }

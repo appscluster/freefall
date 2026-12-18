@@ -12,7 +12,7 @@ use std::sync::mpsc::Sender;
 use std::time::Instant;
 
 use freefall_client_core::backend::{Capture, Frame, Input};
-use freefall_client_core::plan::PlannedEvent;
+use freefall_client_core::plan::{Held, PlannedEvent};
 use freefall_client_core::privacy::{CapturePlan, ProcessProbe, TargetBinding, WindowInfo};
 use freefall_client_core::protocol::{DisplayInfo, Mode};
 use x11rb::connection::{Connection, RequestConnection};
@@ -603,9 +603,13 @@ impl Capture for X11Capture {
 // ------------------------------------------------------------------ drive-mode input
 
 /// XTest input for drive mode only: it moves the user's pointer and goes to
-/// the focused window. Refuses while the user holds a modifier.
+/// the focused window. Refuses while the user holds a modifier (excluding keys
+/// the agent itself holds), enforces Private-mode window bounds, and releases
+/// held keys/buttons on stop or drop.
 pub struct XTestInput {
     x: X11,
+    probe: ProcProbe,
+    held: Held,
 }
 
 impl XTestInput {
@@ -614,12 +618,25 @@ impl XTestInput {
             .extension_information(x11rb::protocol::xtest::X11_EXTENSION_NAME)
             .map_err(e)?
             .ok_or("the X server lacks XTest")?;
-        Ok(XTestInput { x })
+        Ok(XTestInput {
+            x,
+            probe: ProcProbe,
+            held: Held::default(),
+        })
     }
 
     fn user_holds_modifier(&self) -> Result<bool, String> {
+        let agent_held: HashSet<u32> = self
+            .held
+            .keys()
+            .iter()
+            .filter_map(|k| keysyms::keysym(k).ok())
+            .collect();
         let keys = self.x.conn.query_keymap().map_err(e)?.reply().map_err(e)?.keys;
         for sym in keysyms::MODIFIERS {
+            if agent_held.contains(&sym) {
+                continue;
+            }
             for (code, _) in self.x.keycodes_for(sym)? {
                 if keys[(code / 8) as usize] & (1 << (code % 8)) != 0 {
                     return Ok(true);
@@ -627,6 +644,45 @@ impl XTestInput {
             }
         }
         Ok(false)
+    }
+
+    fn post_op(&self, op: Op) -> Result<(), String> {
+        match op {
+            Op::Motion { x, y } => {
+                self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
+            }
+            Op::Button { button, press } => {
+                let kind = if press {
+                    xproto::BUTTON_PRESS_EVENT
+                } else {
+                    xproto::BUTTON_RELEASE_EVENT
+                };
+                self.fake(kind, keysyms::x_button(button), 0, 0)?;
+            }
+            Op::Scroll { x_button, count } => {
+                for _ in 0..count {
+                    self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
+                    self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
+                }
+            }
+            Op::Key { keysym, press } => self.key(keysym, press)?,
+            Op::Sleep { ms } => {
+                self.x.conn.flush().map_err(e)?;
+                std::thread::sleep(std::time::Duration::from_millis(ms));
+            }
+        }
+        Ok(())
+    }
+
+    fn post_events_unchecked(&mut self, events: &[PlannedEvent]) -> Result<(), String> {
+        for ev in events {
+            for op in input::ops(std::slice::from_ref(ev))? {
+                self.post_op(op)?;
+            }
+            self.held.apply(ev);
+        }
+        self.x.conn.flush().map_err(e)?;
+        Ok(())
     }
 
     fn fake(&self, kind: u8, detail: u8, x: i16, y: i16) -> Result<(), String> {
@@ -704,37 +760,55 @@ impl Input for XTestInput {
         if mode != Mode::Drive {
             return input::ElementsOnly.post(events, mode, target);
         }
+        if let Some(t) = target {
+            let rects: Vec<[i32; 4]> = windows::owned(&self.x.list(), &self.probe)
+                .into_iter()
+                .filter(|o| o.owner == t && o.win.viewable && !o.win.hidden)
+                .map(|o| o.win.rect)
+                .collect();
+            input::require_on_target(events, Some(t), &rects)?;
+        }
         if self.user_holds_modifier()? {
             return Err("bad_command: the user holds a modifier key".into());
         }
-        for op in input::ops(events)? {
-            match op {
-                Op::Motion { x, y } => {
-                    self.fake(xproto::MOTION_NOTIFY_EVENT, 0, x.floor() as i16, y.floor() as i16)?;
-                }
-                Op::Button { button, press } => {
-                    let kind = if press {
-                        xproto::BUTTON_PRESS_EVENT
-                    } else {
-                        xproto::BUTTON_RELEASE_EVENT
-                    };
-                    self.fake(kind, keysyms::x_button(button), 0, 0)?;
-                }
-                Op::Scroll { x_button, count } => {
-                    for _ in 0..count {
-                        self.fake(xproto::BUTTON_PRESS_EVENT, x_button, 0, 0)?;
-                        self.fake(xproto::BUTTON_RELEASE_EVENT, x_button, 0, 0)?;
-                    }
-                }
-                Op::Key { keysym, press } => self.key(keysym, press)?,
-                Op::Sleep { ms } => {
-                    self.x.conn.flush().map_err(e)?;
-                    std::thread::sleep(std::time::Duration::from_millis(ms));
-                }
-            }
+        // Validate every event before posting any of them.
+        let _ = input::ops(events)?;
+        if let Err(err) = self.post_events_unchecked(events) {
+            let _ = self.let_go();
+            return Err(err);
         }
         self.x.conn.sync().map_err(e)?;
         Ok("hid-events")
+    }
+
+    fn held(&self) -> Vec<String> {
+        self.held.names()
+    }
+
+    fn release_all(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.release_events();
+        if !events.is_empty() {
+            self.post_events_unchecked(&events)?;
+            self.x.conn.sync().map_err(e)?;
+        }
+        Ok(names)
+    }
+
+    fn let_go(&mut self) -> Result<Vec<String>, String> {
+        let names = self.held.names();
+        let events = self.held.let_go_events();
+        if !events.is_empty() {
+            self.post_events_unchecked(&events)?;
+            self.x.conn.sync().map_err(e)?;
+        }
+        Ok(names)
+    }
+}
+
+impl Drop for XTestInput {
+    fn drop(&mut self) {
+        let _ = self.let_go();
     }
 }
 

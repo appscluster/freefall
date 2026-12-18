@@ -222,6 +222,25 @@ fn xvfb_end_to_end() {
         "XTest input is tagged as the agent's: {seen:?}"
     );
 
+    // 6b. Drive-mode safety: Private Drive refuses off-target clicks, tracks
+    //     held modifiers (leaving the agent's own hold out of the user guard),
+    //     and releases everything on let_go().
+    let off_target = [PlannedEvent::MouseMove { x: 10.0, y: 10.0 }];
+    assert_eq!(
+        xtest.post(&off_target, Mode::Drive, Some(target)),
+        Err("off_target_window".into()),
+        "Private Drive must refuse pointer moves outside the bound target"
+    );
+    xtest
+        .post(&[PlannedEvent::KeyDown { key: "shift".into() }], Mode::Drive, None)
+        .unwrap();
+    assert_eq!(xtest.held(), vec!["shift".to_string()]);
+    // Agent's own held shift must not trip user_holds_modifier().
+    xtest.post(&[PlannedEvent::Sleep { ms: 1 }], Mode::Drive, None).unwrap();
+    let released = xtest.let_go().unwrap();
+    assert_eq!(released, vec!["shift".to_string()]);
+    assert!(xtest.held().is_empty());
+
     // 7. The whole client against the real brain (fake model), Private mode.
     if let Ok(python) = std::env::var("FREEFALL_PYTHON") {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
@@ -255,6 +274,7 @@ fn xvfb_end_to_end() {
             fake: false,
             seconds: 20,
             yes: false,
+            drive_consent: false,
         };
         assert!(real.monitor.is_some(), "the XInput2 monitor started");
         let monitor = freefall_linux::require_monitor(Mode::DryRun, real.monitor).unwrap();
