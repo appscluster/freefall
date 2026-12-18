@@ -28,11 +28,19 @@ class Telemetry:
         self._fh = None
         if enabled:
             d = Path(runs_dir)
-            # Typed text lands here: a new runs dir and every log are owner-only.
-            # An existing dir keeps the mode its owner gave it.
+            # Typed text lands here: the runs dir and every log are owner-only.
             d.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if hasattr(os, "getuid"):
+                info = d.stat()
+                if info.st_uid == os.getuid() and (info.st_mode & 0o077) and not (info.st_mode & 0o022):
+                    # Made earlier under default umask (e.g. 0755): safe to tighten.
+                    d.chmod(0o700)
+                    info = d.stat()
+                if info.st_uid != os.getuid() or (info.st_mode & 0o077):
+                    raise PermissionError(f"runs directory {d} must be private and owned by you (chmod 700)")
             self.path = d / f"{self.session_id}.jsonl"
-            fd = os.open(self.path, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+            flags = os.O_CREAT | os.O_APPEND | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(self.path, flags, 0o600)
             self._fh = os.fdopen(fd, "a", encoding="utf-8")
 
     def event(self, type_: str, **fields: Any) -> None:

@@ -64,7 +64,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 5: Add AT-SPI-backed visual password-field blackout to Linux screen capture
 - [x] Task 6: Add interactive confirmation callback seam to `clients/core` and terminal prompt in `freefall-linux`
 - [x] Task 7: Unlock and E2E-test Linux Drive mode (X11 XTest & Wayland RemoteDesktop) with safety guards
-- [ ] Task 8: Harden manual `freefall serve` auth warnings and `runs/` directory permissions
+- [x] Task 8: Harden manual `freefall serve` auth warnings and `runs/` directory permissions
 
 ### Checkpoint 2: Security & Safety Hardening
 - [ ] Password fields are visually blacked out in Xvfb E2E screenshots before JPEG encoding

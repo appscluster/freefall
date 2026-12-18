@@ -205,13 +205,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Address the two local-host security risks identified during audit: warn clearly (and support `--require-owner-token` / automatic token file option) when `freefall serve` is launched manually without `FREEFALL_OWNER_TOKEN`, and verify/tighten permissions on an existing `runs/` directory when `Telemetry` opens a log file.
 
 **Acceptance criteria:**
-- [ ] `freefall serve` prints a clear warning on stderr if started without `FREEFALL_OWNER_TOKEN`, explaining that any local user/process can connect to loopback port 8765.
-- [ ] `Telemetry` checks existing `runs/` directory permissions on POSIX and warns or tightens group/other-readable modes (`0o700`) safely (matching `server/__init__.py` `socket_path` logic).
-- [ ] Unit tests cover permission tightening and owner-token warning behavior.
+- [x] `freefall serve` prints a clear warning on stderr if started without `FREEFALL_OWNER_TOKEN`, explaining that any local user/process can connect to loopback port 8765.
+- [x] `Telemetry` checks existing `runs/` directory permissions on POSIX, safely tightens read-only-to-others modes to `0o700`, refuses group/world-writable directories (`PermissionError`), and opens log files with `O_NOFOLLOW`.
+- [x] Unit tests cover permission tightening, writable-dir refusal, and owner-token warning behavior.
 
 **Verification:**
-- [ ] Tests pass: `.venv/bin/python -m pytest tests/test_server.py tests/test_telemetry*.py`
-- [ ] Manual check: Run `freefall serve` without `FREEFALL_OWNER_TOKEN` and verify the warning appears
+- [x] Tests pass: `.venv/bin/python -m pytest tests/test_serve_and_telemetry_hardening.py tests/test_server.py tests/test_safety_tasks_capture.py`
+- [x] Manual check: Verified warning emitted on stderr when `FREEFALL_OWNER_TOKEN` is unset and suppressed when set
 
 **Dependencies:** None
 

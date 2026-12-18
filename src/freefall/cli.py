@@ -1890,6 +1890,14 @@ def cmd_serve(args):
     if not 0 <= args.port <= 65535:
         print(f"error: port must be 0-65535, got {args.port}", file=sys.stderr)
         return 2
+    token = os.environ.get("FREEFALL_OWNER_TOKEN", "")
+    if len(token) < 32:
+        print(
+            f"warning: FREEFALL_OWNER_TOKEN is not set; any local process on this machine can connect to "
+            f"ws://{args.host}:{args.port}/v1/session. Export a 32+ char FREEFALL_OWNER_TOKEN to restrict access.",
+            file=sys.stderr,
+            flush=True,
+        )
     print(
         f"brain listening on ws://{args.host}:{args.port}/v1/session (provider={cfg.provider} decider={cfg.decider})",
         flush=True,
@@ -1899,7 +1907,12 @@ def cmd_serve(args):
     except OSError as exc:
         # 48 on macOS, 98 on Linux; Windows sockets report WSAEADDRINUSE (10048).
         if exc.errno in (errno.EADDRINUSE, getattr(errno, "WSAEADDRINUSE", None)):
-            check = f"netstat -ano | findstr :{args.port}" if sys.platform == "win32" else f"lsof -i :{args.port}"
+            if sys.platform == "win32":
+                check = f"netstat -ano | findstr :{args.port}"
+            elif sys.platform.startswith("linux"):
+                check = f"ss -tulpn | grep :{args.port}"
+            else:
+                check = f"lsof -i :{args.port}"
             print(
                 f"error: port {args.port} is already in use. Another brain may be running "
                 f"(check with: {check}), or pass --port.",
