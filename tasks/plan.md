@@ -67,9 +67,9 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 8: Harden manual `freefall serve` auth warnings and `runs/` directory permissions
 
 ### Checkpoint 2: Security & Safety Hardening
-- [ ] Password fields are visually blacked out in Xvfb E2E screenshots before JPEG encoding
-- [ ] Drive mode releases held keys on double-`Esc`, user takeover, and process exit
-- [ ] Confirmations can be approved/denied interactively; non-TTY runs still fail closed (deny)
+- [x] Password fields are visually blacked out in Xvfb E2E screenshots before JPEG encoding
+- [x] Drive mode releases held keys on double-`Esc`, user takeover, and process exit
+- [x] Confirmations can be approved/denied interactively; non-TTY runs still fail closed (deny)
 
 ### Phase 3: Voice, Push-to-Talk & Audio Streaming
 - [ ] Task 9: Add `audio_in`/`voice_out` binary streaming and Live session events to `clients/core`

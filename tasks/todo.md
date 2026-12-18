@@ -225,9 +225,9 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 ---
 
 ### Checkpoint 2: Security & Safety Hardening
-- [ ] Xvfb E2E proves password blackout + Drive mode safety + double-`Esc` key release
-- [ ] Interactive confirmation works in TTY and fails closed in non-TTY
-- [ ] `make test-brain` and `make test-clients` pass
+- [x] Xvfb E2E proves password blackout + Drive mode safety + held-key release (`clients/linux/scripts/e2e.sh`)
+- [x] Interactive confirmation works in TTY and fails closed in non-TTY (and denies on Esc twice)
+- [x] Phase 2 Python tests, workspace clippy `-D warnings`, Rust client tests, and release build pass
 
 ---
 
