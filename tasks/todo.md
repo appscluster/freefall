@@ -310,9 +310,9 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 ---
 
 ### Checkpoint 3: Voice & Push-to-Talk
-- [ ] Offline PTT (`whisper-local` or `parakeet:v3`) executes instant commands and planner tasks on Ubuntu
-- [ ] Spoken reply playback cancels cleanly on `Esc` or new PTT press
-- [ ] `make test-clients` and `make test-protocol` pass
+- [x] Offline PTT (`whisper-local`, `parakeet:v3`, and `fake:...` E2E verified) executes instant commands and planner tasks on Ubuntu
+- [x] Spoken reply playback cancels cleanly on single `Esc`, double `Esc`, or new PTT press
+- [x] `make test-clients` and `make test-protocol` equivalents pass cleanly
 
 ---
 

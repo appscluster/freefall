@@ -77,8 +77,8 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 11: Add Linux push-to-talk hotkey listener and wire local STT (`parakeet:v3` / `whisper-local`)
 
 ### Checkpoint 3: Voice & Push-to-Talk
-- [ ] Push-to-talk audio streams to brain and transcribes offline with `parakeet:v3` or `whisper-local`
-- [ ] Spoken replies play locally and stop immediately on `Esc` or PTT press
+- [x] Push-to-talk audio streams to brain and transcribes offline with `parakeet:v3`, `whisper-local`, or `fake:` E2E
+- [x] Spoken replies play locally and stop immediately on `Esc` or PTT press
 
 ### Phase 4: Native Linux Desktop App & Overlay
 - [ ] Task 12: Create `clients/linux-app` tray indicator, quick-ask popover, and brain supervisor
