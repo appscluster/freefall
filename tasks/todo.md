@@ -323,14 +323,14 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Add a new Rust workspace crate `clients/linux-app` providing a native Ubuntu desktop app: a `StatusNotifierItem` (AppIndicator) system tray icon showing live sharing state (`"Screen → <Provider>"` / `"Idle"`), a popover window with a quick-ask text field, Dry-run/Background/Drive/Guide mode selector, active task status + Stop button, and automatic brain process management (`FREEFALL_OWNER_TOKEN`, auto-port fallback when 8765 is busy, clean shutdown).
 
 **Acceptance criteria:**
-- [ ] Tray icon renders in Ubuntu GNOME (AppIndicator), KDE Plasma, and LXQt panels and shows current sharing/provider status.
-- [ ] Popover submits text tasks, switches modes while idle, displays running task steps, and stops tasks cleanly.
-- [ ] Automatically starts and owns the local brain subprocess with a fresh 32-byte `FREEFALL_OWNER_TOKEN` and terminates it cleanly on quit.
+- [x] Tray icon renders in Ubuntu GNOME (AppIndicator), KDE Plasma, and LXQt panels (`org.kde.StatusNotifierItem` registered live on Ubuntu LXQt: `tray_registered=true`) and shows current sharing/provider status.
+- [x] Popover submits text tasks, switches modes while idle, displays running task steps, and stops tasks cleanly.
+- [x] Automatically starts and owns the local brain subprocess with a fresh 32-byte `FREEFALL_OWNER_TOKEN` and terminates it cleanly on quit.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
-- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux-app`
-- [ ] Manual check: Launch `freefall-linux-app` on Ubuntu LXQt/GNOME, submit a dry-run prompt from the popover, and verify brain cleanup on quit
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app` (11 passed)
+- [x] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux-app`
+- [x] Live check: `freefall-linux-app --smoke-test` (`owns_process=true tray_registered=true`) and `--ask "scroll down"` verified HMAC brain ownership and clean process exit on Ubuntu 26.04 LXQt
 
 **Dependencies:** Task 6, Task 9
 

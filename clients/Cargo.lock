@@ -521,6 +521,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "freefall-linux-app"
+version = "0.3.0"
+dependencies = [
+ "freefall-client-core",
+ "freefall-linux",
+ "freefall-protocol",
+ "serde",
+ "serde_json",
+ "x11rb",
+ "zbus",
+]
+
+[[package]]
 name = "freefall-protocol"
 version = "0.3.0"
 dependencies = [

@@ -1,0 +1,23 @@
+[package]
+name = "freefall-linux-app"
+description = "Freefall native Linux desktop tray, quick-ask popover, and overlay app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "freefall-linux-app"
+path = "src/main.rs"
+
+[dependencies]
+freefall-client-core.workspace = true
+freefall-linux.workspace = true
+freefall-protocol.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+x11rb = { version = "=0.13.2", default-features = false, features = ["shape", "randr"] }
+zbus = { version = "=5.13.2", default-features = false, features = ["blocking-api", "async-io"] }

@@ -1,0 +1,529 @@
+//! Freefall native Linux desktop app: system tray indicator, quick-ask popover,
+//! and managed local Python brain supervisor.
+
+pub mod brain;
+pub mod state;
+pub mod tray;
+pub mod ui;
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::time::{Duration, Instant};
+
+use freefall_client_core::consent::Gate;
+use freefall_client_core::fakes;
+use freefall_client_core::protocol::Mode;
+use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::safety::UserEvent;
+
+use crate::brain::{BrainLaunchSpec, BrainSupervisor};
+use crate::state::{AppController, provider_display_name};
+use crate::tray::{TrayAction, TrayHandle, TrayState};
+use crate::ui::PopoverModel;
+
+pub const APP_CLIENT_NAME: &str = concat!(
+    "freefall-linux/",
+    env!("CARGO_PKG_VERSION_MAJOR"),
+    ".",
+    env!("CARGO_PKG_VERSION_MINOR")
+);
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AppArgs {
+    pub provider: Option<String>,
+    pub decider: Option<String>,
+    pub stt: Option<String>,
+    pub brain: Option<String>,
+    pub port: Option<u16>,
+    pub private: Option<String>,
+    pub allow_drive: bool,
+    pub fake: bool,
+    pub yes: bool,
+    pub ask: Option<String>,
+    pub smoke_test: bool,
+    pub help: bool,
+}
+
+pub const USAGE: &str = "\
+Freefall Linux Desktop App (tray indicator + Quick-Ask popover + managed brain)
+
+Usage: freefall-linux-app [options]
+  --provider SPEC   model spec for the managed brain (e.g. fake:demo, ollama:qwen2.5vl)
+  --decider SPEC    safety decider for the managed brain (e.g. local)
+  --stt SPEC        speech-to-text spec (e.g. parakeet:v3, whisper-local)
+  --brain URL       connect to an existing loopback brain instead of starting one
+  --port PORT       preferred loopback port for the managed brain (default 8765)
+  --private NAME    confine capture/actions to one app (Private mode)
+  --allow-drive     enable Drive mode opt-in in the popover
+  --fake            use fake screen/input backends (for offline tests)
+  --yes             auto-accept first-run recipient disclosure
+  --ask TEXT        submit one prompt on launch and exit when it finishes
+  --smoke-test      verify brain supervisor + tray + UI startup, then exit cleanly
+  -h, --help        show this help text";
+
+pub fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<AppArgs, String> {
+    let mut out = AppArgs::default();
+    let mut it = iter.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "-h" | "--help" => out.help = true,
+            "--provider" => out.provider = Some(it.next().ok_or("--provider needs a value")?),
+            "--decider" => out.decider = Some(it.next().ok_or("--decider needs a value")?),
+            "--stt" => out.stt = Some(it.next().ok_or("--stt needs a value")?),
+            "--brain" => out.brain = Some(it.next().ok_or("--brain needs a value")?),
+            "--port" => {
+                let raw = it.next().ok_or("--port needs a number")?;
+                let p: u16 = raw.parse().map_err(|_| format!("invalid --port: {raw}"))?;
+                out.port = Some(p);
+            }
+            "--private" => out.private = Some(it.next().ok_or("--private needs an app name")?),
+            "--allow-drive" => out.allow_drive = true,
+            "--fake" => out.fake = true,
+            "--yes" => out.yes = true,
+            "--ask" => out.ask = Some(it.next().ok_or("--ask needs a prompt")?),
+            "--smoke-test" => out.smoke_test = true,
+            other => return Err(format!("unknown flag: {other}\n\n{USAGE}")),
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug)]
+enum WorkerEvent {
+    Line(String),
+    Done(String),
+    Failed(String),
+    Stopped,
+}
+
+struct ActiveRun {
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<WorkerEvent>,
+}
+
+struct TaskRequest {
+    brain_url: String,
+    owner_token: Option<String>,
+    prompt: String,
+    mode: Mode,
+    drive_consent: bool,
+    private: Option<String>,
+    fake: bool,
+    yes: bool,
+}
+
+fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let cancel_worker = cancel.clone();
+    let (tx, rx): (Sender<WorkerEvent>, Receiver<WorkerEvent>) = mpsc::channel();
+
+    std::thread::spawn(move || {
+        let a = Args {
+            brain: req.brain_url,
+            text: Some(req.prompt),
+            mode: req.mode,
+            private: req.private,
+            fake: req.fake,
+            seconds: 120,
+            yes: req.yes,
+            drive_consent: req.drive_consent,
+        };
+        let tx_out = tx.clone();
+        let mut emit = move |line: String| {
+            let _ = tx_out.send(WorkerEvent::Line(line));
+        };
+        let result = if req.fake {
+            let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+            let cancel_poll = cancel_worker.clone();
+            let started = Instant::now();
+            let fired = Arc::new(AtomicBool::new(false));
+            let fired_poll = fired.clone();
+            let hooks = RunHooks {
+                target: FAKE_TARGET,
+                user_events: Box::new(move || {
+                    if cancel_poll.load(Ordering::SeqCst) && !fired_poll.swap(true, Ordering::SeqCst) {
+                        freefall_linux::monitor::stop_events(started.elapsed().as_secs_f64()).to_vec()
+                    } else {
+                        Vec::<UserEvent>::new()
+                    }
+                }),
+                consent: None,
+                owner_token: req.owner_token,
+                confirm_handler: None,
+            };
+            runner::run_with_output(APP_CLIENT_NAME, &a, backends, hooks, &mut emit)
+        } else {
+            run_real_with_cancel(&a, req.owner_token, cancel_worker.clone(), &mut emit)
+        };
+
+        if cancel_worker.load(Ordering::SeqCst) {
+            let _ = tx.send(WorkerEvent::Stopped);
+        } else {
+            match result {
+                Ok(()) => {
+                    let _ = tx.send(WorkerEvent::Done("task finished".into()));
+                }
+                Err(e) => {
+                    let _ = tx.send(WorkerEvent::Failed(e));
+                }
+            }
+        }
+    });
+
+    ActiveRun { cancel, rx }
+}
+
+fn run_real_with_cancel(
+    a: &Args,
+    owner_token: Option<String>,
+    cancel: Arc<AtomicBool>,
+    output: &mut impl FnMut(String),
+) -> Result<(), String> {
+    let real = freefall_linux::real_backends(a.mode, a.private.as_deref())?;
+    let mut monitor = freefall_linux::require_monitor(a.mode, real.monitor)
+        .map_err(|why| freefall_linux::with_cause(why, real.monitor_error))?;
+    let started = Instant::now();
+    let fired = Arc::new(AtomicBool::new(false));
+    let hooks = RunHooks {
+        target: real.target.unwrap_or(FAKE_TARGET),
+        user_events: Box::new(move || {
+            let mut events = monitor.drain();
+            if cancel.load(Ordering::SeqCst) && !fired.swap(true, Ordering::SeqCst) {
+                events.extend(freefall_linux::monitor::stop_events(started.elapsed().as_secs_f64()));
+            }
+            events
+        }),
+        consent: Some(Gate::terminal(a.yes).sharing(freefall_linux::disclosure(a))),
+        owner_token,
+        confirm_handler: runner::terminal_confirm_handler(),
+    };
+    runner::run_with_output(APP_CLIENT_NAME, a, real.backends, hooks, output)
+}
+
+/// Entry point for `freefall-linux-app`.
+pub fn run_app(args: AppArgs) -> Result<(), String> {
+    if args.help {
+        println!("{USAGE}");
+        return Ok(());
+    }
+
+    let mut supervisor: Option<BrainSupervisor> = None;
+    let (brain_url, owner_token) = if let Some(url) = &args.brain {
+        (url.clone(), None)
+    } else {
+        let spec = BrainLaunchSpec {
+            provider: args.provider.clone(),
+            decider: args.decider.clone(),
+            stt: args.stt.clone(),
+            port: args.port,
+            ..Default::default()
+        };
+        let sup = BrainSupervisor::start(spec)?;
+        if let Some(note) = sup.moved_note() {
+            eprintln!("{note}");
+        }
+        let url = sup.brain_url().to_string();
+        let tok = sup.owner_token().map(str::to_string);
+        supervisor = Some(sup);
+        (url, tok)
+    };
+
+    let mut ctrl = AppController::new(provider_display_name(args.provider.as_deref()));
+    ctrl.drive_consent = args.allow_drive;
+    ctrl.private_app = args.private.clone();
+
+    let (tray_tx, tray_rx) = mpsc::channel();
+    let (tray, tray_note) = TrayHandle::start(TrayState::from_app(&ctrl.status, &ctrl.indicator()), tray_tx);
+    if let Some(note) = tray_note {
+        eprintln!("{note}");
+    }
+
+    // Smoke-test mode: verify brain supervisor + tray + UI model, then exit cleanly
+    // (proving managed brain cleanup on drop).
+    if args.smoke_test {
+        let mut surface = ui::Surface::new(ui::POPOVER_W as usize, ui::POPOVER_H as usize);
+        let model = PopoverModel::default();
+        ui::render_popover(&mut surface, &ctrl, &model);
+        println!(
+            "smoke-test ok: brain={} owns_process={} tray_registered={}",
+            brain_url,
+            supervisor.as_ref().is_some_and(BrainSupervisor::owns_process),
+            tray.is_registered()
+        );
+        drop(supervisor);
+        return Ok(());
+    }
+
+    // One-shot prompt mode (`--ask TEXT`): submit immediately and exit on completion.
+    if let Some(prompt) = args.ask {
+        let submitted = ctrl.submit_task(&prompt)?;
+        tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+        let run = spawn_task_worker(TaskRequest {
+            brain_url,
+            owner_token,
+            prompt: submitted,
+            mode: ctrl.mode,
+            drive_consent: ctrl.drive_consent,
+            private: ctrl.private_app.clone(),
+            fake: args.fake,
+            yes: args.yes,
+        });
+        loop {
+            match run.rx.recv_timeout(Duration::from_millis(50)) {
+                Ok(WorkerEvent::Line(l)) => {
+                    println!("{l}");
+                    ctrl.mark_working(l);
+                    tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+                }
+                Ok(WorkerEvent::Done(summary)) => {
+                    ctrl.mark_done(summary);
+                    tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+                    drop(supervisor);
+                    return Ok(());
+                }
+                Ok(WorkerEvent::Stopped) => {
+                    ctrl.mark_stopped();
+                    tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+                    drop(supervisor);
+                    return Ok(());
+                }
+                Ok(WorkerEvent::Failed(err)) => {
+                    ctrl.mark_error(&err);
+                    tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+                    drop(supervisor);
+                    return Err(err);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    drop(supervisor);
+                    return Err("task worker exited unexpectedly".into());
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        run_interactive_loop(args, brain_url, owner_token, ctrl, tray, tray_rx, supervisor)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (tray_rx, supervisor);
+        Err("interactive Linux desktop popover runs on Linux only; use --smoke-test or --ask --fake".into())
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_interactive_loop(
+    args: AppArgs,
+    brain_url: String,
+    owner_token: Option<String>,
+    mut ctrl: AppController,
+    tray: TrayHandle,
+    tray_rx: Receiver<TrayAction>,
+    mut supervisor: Option<BrainSupervisor>,
+) -> Result<(), String> {
+    use crate::ui::HitTarget;
+    use crate::ui::x11_window::{WindowEvent, X11Popover};
+
+    let mut popover = X11Popover::create()?;
+    let mut model = PopoverModel {
+        visible: true,
+        ..Default::default()
+    };
+    popover.set_visible(true);
+    popover.redraw(&ctrl, &model);
+
+    let mut active_run: Option<ActiveRun> = None;
+    let mut last_esc: Option<Instant> = None;
+
+    loop {
+        let mut dirty = false;
+
+        while let Ok(action) = tray_rx.try_recv() {
+            match action {
+                TrayAction::TogglePopover => {
+                    model.visible = !popover.is_visible();
+                    popover.set_visible(model.visible);
+                    dirty = true;
+                }
+                TrayAction::StopTask => {
+                    if let Some(run) = &active_run {
+                        run.cancel.store(true, Ordering::SeqCst);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+
+        for ev in popover.poll_events() {
+            dirty = true;
+            match ev {
+                WindowEvent::CloseRequested => {
+                    if tray.is_registered() {
+                        model.visible = false;
+                        popover.set_visible(false);
+                    } else {
+                        if let Some(run) = &active_run {
+                            run.cancel.store(true, Ordering::SeqCst);
+                        }
+                        if let Some(sup) = supervisor.as_mut() {
+                            sup.stop();
+                        }
+                        return Ok(());
+                    }
+                }
+                WindowEvent::Char(c) => model.push_char(c),
+                WindowEvent::Backspace => model.backspace(),
+                WindowEvent::Escape => {
+                    let now = Instant::now();
+                    let double = last_esc.is_some_and(|prev| now.duration_since(prev) <= Duration::from_secs(1));
+                    last_esc = Some(now);
+                    if double {
+                        if let Some(run) = &active_run {
+                            run.cancel.store(true, Ordering::SeqCst);
+                        }
+                        model.feedback = Some("Stopped (Esc twice)".into());
+                    }
+                }
+                WindowEvent::Enter => {
+                    if !ctrl.status.is_active() {
+                        let prompt = model.take_prompt();
+                        match ctrl.submit_task(&prompt) {
+                            Ok(submitted) => {
+                                model.feedback = None;
+                                active_run = Some(spawn_task_worker(TaskRequest {
+                                    brain_url: brain_url.clone(),
+                                    owner_token: owner_token.clone(),
+                                    prompt: submitted,
+                                    mode: ctrl.mode,
+                                    drive_consent: ctrl.drive_consent,
+                                    private: ctrl.private_app.clone(),
+                                    fake: args.fake,
+                                    yes: args.yes,
+                                }));
+                            }
+                            Err(e) => model.feedback = Some(e),
+                        }
+                    }
+                }
+                WindowEvent::Click(HitTarget::Close) => {
+                    if tray.is_registered() {
+                        model.visible = false;
+                        popover.set_visible(false);
+                    } else {
+                        if let Some(run) = &active_run {
+                            run.cancel.store(true, Ordering::SeqCst);
+                        }
+                        if let Some(sup) = supervisor.as_mut() {
+                            sup.stop();
+                        }
+                        return Ok(());
+                    }
+                }
+                WindowEvent::Click(HitTarget::Mode(mode)) => match ctrl.set_mode(mode) {
+                    Ok(()) => model.feedback = None,
+                    Err(e) => model.feedback = Some(e),
+                },
+                WindowEvent::Click(HitTarget::InputBox) => {}
+                WindowEvent::Click(HitTarget::SubmitOrStop) => {
+                    if ctrl.status.is_active() {
+                        if let Some(run) = &active_run {
+                            run.cancel.store(true, Ordering::SeqCst);
+                        }
+                    } else {
+                        let prompt = model.take_prompt();
+                        match ctrl.submit_task(&prompt) {
+                            Ok(submitted) => {
+                                model.feedback = None;
+                                active_run = Some(spawn_task_worker(TaskRequest {
+                                    brain_url: brain_url.clone(),
+                                    owner_token: owner_token.clone(),
+                                    prompt: submitted,
+                                    mode: ctrl.mode,
+                                    drive_consent: ctrl.drive_consent,
+                                    private: ctrl.private_app.clone(),
+                                    fake: args.fake,
+                                    yes: args.yes,
+                                }));
+                            }
+                            Err(e) => model.feedback = Some(e),
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut finished = false;
+        if let Some(run) = &active_run {
+            while let Ok(wev) = run.rx.try_recv() {
+                dirty = true;
+                match wev {
+                    WorkerEvent::Line(l) => ctrl.mark_working(l),
+                    WorkerEvent::Done(s) => {
+                        ctrl.mark_done(s);
+                        finished = true;
+                    }
+                    WorkerEvent::Failed(e) => {
+                        ctrl.mark_error(e);
+                        finished = true;
+                    }
+                    WorkerEvent::Stopped => {
+                        ctrl.mark_stopped();
+                        finished = true;
+                    }
+                }
+            }
+        }
+        if finished {
+            active_run = None;
+        }
+
+        if dirty {
+            tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+            popover.redraw(&ctrl, &model);
+        }
+
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_args_handles_desktop_flags() {
+        let a = parse_args(
+            [
+                "--provider",
+                "fake:demo",
+                "--decider",
+                "local",
+                "--port",
+                "18770",
+                "--allow-drive",
+                "--fake",
+                "--yes",
+                "--smoke-test",
+            ]
+            .into_iter()
+            .map(String::from),
+        )
+        .unwrap();
+        assert_eq!(a.provider.as_deref(), Some("fake:demo"));
+        assert_eq!(a.decider.as_deref(), Some("local"));
+        assert_eq!(a.port, Some(18770));
+        assert!(a.allow_drive);
+        assert!(a.fake);
+        assert!(a.yes);
+        assert!(a.smoke_test);
+    }
+
+    #[test]
+    fn parse_args_rejects_unknown_flag_and_bad_port() {
+        assert!(parse_args(["--bogus".into()]).is_err());
+        assert!(parse_args(["--port".into(), "not-a-port".into()]).is_err());
+    }
+}
