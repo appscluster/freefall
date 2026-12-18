@@ -48,9 +48,69 @@ pub fn is_xtest_device(name: &str) -> bool {
     name.contains("XTEST")
 }
 
-/// Shortcut id bound through the GlobalShortcuts portal.
+/// Shortcut ids bound through the GlobalShortcuts portal.
 pub const STOP_SHORTCUT_ID: &str = "freefall-stop";
 pub const STOP_SHORTCUT_TRIGGER: &str = "LOGO+Escape";
+pub const PTT_SHORTCUT_ID: &str = "freefall-ptt";
+pub const PTT_SHORTCUT_TRIGGER: &str = "CTRL+space";
+
+/// Push-to-talk state transitions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PttEvent {
+    Pressed,
+    Released,
+}
+
+/// Edge-triggered chord tracker for push-to-talk on X11 (default Ctrl+Space).
+/// Ignores events from XTest slave devices.
+#[derive(Debug, Clone)]
+pub struct PttTracker {
+    modifiers: Vec<u32>,
+    triggers: Vec<u32>,
+    mod_down: bool,
+    trigger_down: bool,
+    active: bool,
+}
+
+impl PttTracker {
+    pub fn new(modifiers: Vec<u32>, triggers: Vec<u32>) -> Self {
+        PttTracker {
+            modifiers,
+            triggers,
+            mod_down: false,
+            trigger_down: false,
+            active: false,
+        }
+    }
+
+    pub fn observe(&mut self, evtype: u16, detail: u32, sourceid: u16, xtest: &[u16]) -> Option<PttEvent> {
+        if xtest.contains(&sourceid) {
+            return None;
+        }
+        let pressed = match evtype {
+            XI_RAW_KEY_PRESS => true,
+            XI_RAW_KEY_RELEASE => false,
+            _ => return None,
+        };
+        if self.modifiers.contains(&detail) {
+            self.mod_down = pressed;
+        } else if self.triggers.contains(&detail) {
+            self.trigger_down = pressed;
+        } else {
+            return None;
+        }
+        let now_active = self.mod_down && self.trigger_down;
+        if now_active && !self.active {
+            self.active = true;
+            Some(PttEvent::Pressed)
+        } else if !now_active && self.active {
+            self.active = false;
+            Some(PttEvent::Released)
+        } else {
+            None
+        }
+    }
+}
 
 /// What the OS side sends to the session.
 #[derive(Debug, Clone, PartialEq)]
@@ -60,10 +120,22 @@ pub enum Signal {
     User(UserEvent),
     /// The stop shortcut: stop everything at once.
     Stop,
+    /// Push-to-talk hotkey pressed (open microphone).
+    PttStart,
+    /// Push-to-talk hotkey released (close microphone and send audio.end).
+    PttEnd,
 }
 
 pub fn shortcut_activated(id: &str) -> Option<Signal> {
-    (id == STOP_SHORTCUT_ID).then_some(Signal::Stop)
+    match id {
+        STOP_SHORTCUT_ID => Some(Signal::Stop),
+        PTT_SHORTCUT_ID => Some(Signal::PttStart),
+        _ => None,
+    }
+}
+
+pub fn shortcut_deactivated(id: &str) -> Option<Signal> {
+    (id == PTT_SHORTCUT_ID).then_some(Signal::PttEnd)
 }
 
 /// The stop shortcut only counts when the compositor says which keys trigger
@@ -124,6 +196,7 @@ pub struct ChannelMonitor {
     rx: Receiver<Signal>,
     start: Instant,
     dead: bool,
+    ptt_events: Vec<PttEvent>,
     /// `idle()` keeps its own sender, so the channel never disconnects.
     _keep: Option<Sender<Signal>>,
 }
@@ -136,6 +209,7 @@ impl ChannelMonitor {
                 rx,
                 start: Instant::now(),
                 dead: false,
+                ptt_events: Vec::new(),
                 _keep: None,
             },
             tx,
@@ -151,6 +225,7 @@ impl ChannelMonitor {
             rx,
             start: Instant::now(),
             dead: false,
+            ptt_events: Vec::new(),
             _keep: Some(tx),
         }
     }
@@ -162,6 +237,8 @@ impl ChannelMonitor {
             match self.rx.try_recv() {
                 Ok(Signal::User(e)) => out.push(e),
                 Ok(Signal::Stop) => out.extend(stop_events(self.start.elapsed().as_secs_f64())),
+                Ok(Signal::PttStart) => self.ptt_events.push(PttEvent::Pressed),
+                Ok(Signal::PttEnd) => self.ptt_events.push(PttEvent::Released),
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     if !self.dead {
@@ -173,6 +250,11 @@ impl ChannelMonitor {
             }
         }
         out
+    }
+
+    /// Push-to-talk transitions buffered since the last call. Never blocks.
+    pub fn drain_ptt(&mut self) -> Vec<PttEvent> {
+        std::mem::take(&mut self.ptt_events)
     }
 }
 
@@ -280,5 +362,23 @@ mod tests {
         assert!(bound_trigger(&[s(STOP_SHORTCUT_ID, "  ")]).is_err());
         assert!(bound_trigger(&[s("other", "Ctrl+Q")]).is_err());
         assert!(bound_trigger(&[]).is_err());
+    }
+
+    #[test]
+    fn ptt_tracker_fires_on_chord_and_ignores_xtest() {
+        let mut ptt = PttTracker::new(vec![37, 105], vec![65]);
+        assert_eq!(ptt.observe(XI_RAW_KEY_PRESS, 37, 3, &[5]), None);
+        assert_eq!(ptt.observe(XI_RAW_KEY_PRESS, 65, 3, &[5]), Some(PttEvent::Pressed));
+        // Key repeat while held emits nothing.
+        assert_eq!(ptt.observe(XI_RAW_KEY_PRESS, 65, 3, &[5]), None);
+        // XTest events are ignored.
+        assert_eq!(ptt.observe(XI_RAW_KEY_RELEASE, 65, 5, &[5]), None);
+        // Releasing Space ends PTT.
+        assert_eq!(ptt.observe(XI_RAW_KEY_RELEASE, 65, 3, &[5]), Some(PttEvent::Released));
+        assert_eq!(ptt.observe(XI_RAW_KEY_RELEASE, 37, 3, &[5]), None);
+        // Wayland portal activation/deactivation mapping.
+        assert_eq!(shortcut_activated(PTT_SHORTCUT_ID), Some(Signal::PttStart));
+        assert_eq!(shortcut_deactivated(PTT_SHORTCUT_ID), Some(Signal::PttEnd));
+        assert_eq!(shortcut_deactivated(STOP_SHORTCUT_ID), None);
     }
 }

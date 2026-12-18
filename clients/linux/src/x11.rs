@@ -826,6 +826,24 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         .into_iter()
         .map(|(c, _)| c as u32)
         .collect();
+    let mut ctrl_codes: Vec<u32> = x
+        .keycodes_for(0xffe3)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c, _)| c as u32)
+        .collect();
+    ctrl_codes.extend(
+        x.keycodes_for(0xffe4)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(c, _)| c as u32),
+    );
+    let space_codes: Vec<u32> = x
+        .keycodes_for(0x0020)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(c, _)| c as u32)
+        .collect();
     let devices = x
         .conn
         .xinput_xi_query_device(0u16)
@@ -859,6 +877,7 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         .name("freefall-xi2-monitor".into())
         .spawn(move || {
             let start = Instant::now();
+            let mut ptt = monitor::PttTracker::new(ctrl_codes, space_codes);
             loop {
                 let Ok(event) = x.conn.wait_for_event() else { return };
                 let t = start.elapsed().as_secs_f64();
@@ -871,11 +890,21 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
                     }
                     _ => None,
                 };
-                if let Some((kind, detail, source)) = raw
-                    && let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t)
-                    && tx.send(monitor::Signal::User(u)).is_err()
-                {
-                    return; // the session ended
+                if let Some((kind, detail, source)) = raw {
+                    if let Some(ev) = ptt.observe(kind, detail, source, &xtest) {
+                        let sig = match ev {
+                            monitor::PttEvent::Pressed => monitor::Signal::PttStart,
+                            monitor::PttEvent::Released => monitor::Signal::PttEnd,
+                        };
+                        if tx.send(sig).is_err() {
+                            return;
+                        }
+                    }
+                    if let Some(u) = monitor::from_raw(kind, detail, source, &escape, &xtest, t)
+                        && tx.send(monitor::Signal::User(u)).is_err()
+                    {
+                        return; // the session ended
+                    }
                 }
             }
         })

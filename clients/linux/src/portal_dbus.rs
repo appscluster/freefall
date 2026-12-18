@@ -551,10 +551,16 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
     let token = p.token();
     let mut o = Options::new();
     o.insert("handle_token", Value::from(token.as_str()));
-    let mut props: HashMap<&str, Value> = HashMap::new();
-    props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
-    props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
-    let shortcuts = vec![(monitor::STOP_SHORTCUT_ID, props)];
+    let mut stop_props: HashMap<&str, Value> = HashMap::new();
+    stop_props.insert("description", Value::from("Stop Freefall (everything it is doing)"));
+    stop_props.insert("preferred_trigger", Value::from(monitor::STOP_SHORTCUT_TRIGGER));
+    let mut ptt_props: HashMap<&str, Value> = HashMap::new();
+    ptt_props.insert("description", Value::from("Hold to talk to Freefall"));
+    ptt_props.insert("preferred_trigger", Value::from(monitor::PTT_SHORTCUT_TRIGGER));
+    let shortcuts = vec![
+        (monitor::STOP_SHORTCUT_ID, stop_props),
+        (monitor::PTT_SHORTCUT_ID, ptt_props),
+    ];
     let results = p
         .request(
             GS,
@@ -576,12 +582,13 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
         .cache_properties(CacheProperties::No)
         .build()
         .map_err(e)?;
-    let activated = proxy.receive_signal("Activated").map_err(e)?;
+    let signals = proxy.receive_all_signals().map_err(e)?;
     std::thread::Builder::new()
         .name("freefall-stop-shortcut".into())
         .spawn(move || {
             let _keep = (p, session.clone());
-            for msg in activated {
+            for msg in signals {
+                let member = msg.header().member().map(|m| m.as_str().to_string());
                 let Ok((handle, id, _ts, _o)) = msg
                     .body()
                     .deserialize::<(OwnedObjectPath, String, u64, HashMap<String, OwnedValue>)>()
@@ -591,7 +598,12 @@ pub fn start_shortcut_monitor(tx: Sender<monitor::Signal>) -> Result<(), String>
                 if handle != session {
                     continue;
                 }
-                if let Some(ev) = monitor::shortcut_activated(&id)
+                let ev = match member.as_deref() {
+                    Some("Activated") => monitor::shortcut_activated(&id),
+                    Some("Deactivated") => monitor::shortcut_deactivated(&id),
+                    _ => None,
+                };
+                if let Some(ev) = ev
                     && tx.send(ev).is_err()
                 {
                     return;

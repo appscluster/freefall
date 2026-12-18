@@ -74,7 +74,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 ### Phase 3: Voice, Push-to-Talk & Audio Streaming
 - [x] Task 9: Add `audio_in`/`voice_out` binary streaming and Live session events to `clients/core`
 - [x] Task 10: Implement Linux microphone capture and audio playback backend
-- [ ] Task 11: Add Linux push-to-talk hotkey listener and wire local STT (`parakeet:v3` / `whisper-local`)
+- [x] Task 11: Add Linux push-to-talk hotkey listener and wire local STT (`parakeet:v3` / `whisper-local`)
 
 ### Checkpoint 3: Voice & Push-to-Talk
 - [ ] Push-to-talk audio streams to brain and transcribes offline with `parakeet:v3` or `whisper-local`

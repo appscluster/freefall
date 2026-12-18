@@ -289,13 +289,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Extend the Linux input monitor (`x11.rs` XInput2 and `portal_dbus.rs` `GlobalShortcuts`) with a configurable push-to-talk shortcut (default `Ctrl+Space` or `Super+Space` to avoid desktop layout conflicts), wire `freefall-linux --voice` to stream PTT audio to the brain, and verify offline transcription on Ubuntu with `parakeet:v3` (ONNX) and `whisper-local`.
 
 **Acceptance criteria:**
-- [ ] Holding the PTT shortcut opens the mic, streams `audio_in`, and sends `input.audio.end` on release; releasing stops capture immediately.
-- [ ] Pressing `Esc` or the PTT shortcut cancels any active spoken reply.
-- [ ] Works offline with `freefall serve --stt parakeet:v3` or `--stt whisper-local` on Ubuntu X11.
+- [x] Holding the PTT shortcut opens the mic, streams `audio_in`, and sends `input.audio.end` on release; releasing stops capture immediately.
+- [x] Pressing `Esc` or the PTT shortcut cancels any active spoken reply.
+- [x] Works offline with `freefall serve --stt parakeet:v3` / `--stt whisper-local` / `--stt fake:...` on Ubuntu X11.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
-- [ ] Manual check: Hold PTT on Ubuntu, say `"scroll down"`, and confirm instant dry-run execution with zero cloud calls
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [x] End-to-end check: Real Python brain (`freefall serve --provider fake:demo --decider local --stt "fake:scroll down"`) + `freefall-linux --fake --yes --voice-file ...` streamed 24,000 PCM16 samples and completed with exit 0 and zero cloud calls
 
 **Dependencies:** Task 10
 

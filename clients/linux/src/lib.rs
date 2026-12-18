@@ -39,6 +39,7 @@ pub mod pixels;
 pub mod portal;
 pub mod proc;
 pub mod target;
+pub mod voice;
 pub mod windows;
 
 #[cfg(target_os = "linux")]
@@ -113,9 +114,48 @@ pub fn with_cause(why: String, cause: Option<String>) -> String {
     }
 }
 
-/// The Linux client's own flag, after the shared ones in `--help`.
+/// The Linux client's own flags, after the shared ones in `--help`.
 pub const MAX_WIDTH_USAGE: &str = "       [--max-width N]  scale screenshots down to at most N px wide (default 1920; \
-     1280 helps a slow model on this computer, public #1225)";
+     1280 helps a slow model on this computer, public #1225)\n\
+       [--voice]        hold Ctrl+Space (X11) or bound PTT shortcut (Wayland) to talk\n\
+       [--voice-file F] stream a WAV file to the brain as a single spoken utterance\n\
+       [--speak]        play spoken replies from the brain (24 kHz mono PCM16)";
+
+/// Take Linux-specific flags (`--max-width`, `--voice`, `--voice-file`,
+/// `--speak`) out of the arguments before calling the shared parser.
+pub fn take_linux_flags(args: Vec<String>) -> Result<(Vec<String>, Option<u32>, voice::VoiceOpts), String> {
+    let mut rest = Vec::with_capacity(args.len());
+    let mut width = None;
+    let mut voice_opts = voice::VoiceOpts::default();
+    let mut it = args.into_iter();
+    while let Some(arg) = it.next() {
+        match arg.as_str() {
+            "--max-width" => {
+                let value = it.next().ok_or("--max-width needs a value")?;
+                let w: u32 = value
+                    .parse()
+                    .ok()
+                    .filter(|w| MAX_WIDTH_RANGE.contains(w))
+                    .ok_or_else(|| {
+                        format!(
+                            "--max-width must be a number from {} to {}",
+                            MAX_WIDTH_RANGE.start(),
+                            MAX_WIDTH_RANGE.end()
+                        )
+                    })?;
+                width = Some(w);
+            }
+            "--voice" => voice_opts.voice = true,
+            "--voice-file" => {
+                let value = it.next().ok_or("--voice-file needs a path")?;
+                voice_opts.voice_file = Some(std::path::PathBuf::from(value));
+            }
+            "--speak" => voice_opts.speak = true,
+            _ => rest.push(arg),
+        }
+    }
+    Ok((rest, width, voice_opts))
+}
 
 /// Smallest and largest `--max-width`.
 pub const MAX_WIDTH_RANGE: std::ops::RangeInclusive<u32> = 320..=7680;
@@ -174,7 +214,7 @@ pub fn user_monitor(mut monitor: ChannelMonitor) -> UserMonitor {
 /// Linux backends (Linux only).
 pub fn main() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (args, max_width) = match take_max_width(args) {
+    let (args, max_width, voice_opts) = match take_linux_flags(args) {
         Ok(split) => split,
         Err(e) => {
             eprintln!("{e}");
@@ -195,10 +235,39 @@ pub fn main() -> i32 {
         }
     };
     let print = |line: String| println!("{line}");
-    // A run without --text only checks the connection: it builds no screen
-    // backend at all (on Wayland that would open the screen-share dialog and
-    // a PipeWire stream), so the fake ones stand in and no frame is sent.
-    let result = if a.fake || a.text.is_none() {
+    let result = if voice_opts.enabled() {
+        if a.fake {
+            let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
+            voice::run_voice(
+                CLIENT_NAME,
+                &a,
+                &voice_opts,
+                backends,
+                a.private.as_ref().map(|_| FAKE_TARGET),
+                ChannelMonitor::idle(),
+                None,
+                print,
+            )
+        } else {
+            real_backends(a.mode, a.private.as_deref()).and_then(|real| {
+                let monitor =
+                    require_monitor(a.mode, real.monitor).map_err(|why| with_cause(why, real.monitor_error))?;
+                voice::run_voice(
+                    CLIENT_NAME,
+                    &a,
+                    &voice_opts,
+                    real.backends,
+                    real.target,
+                    monitor,
+                    Some(Gate::terminal(a.yes).sharing(disclosure(&a))),
+                    print,
+                )
+            })
+        }
+    } else if a.fake || a.text.is_none() {
+        // A run without --text only checks the connection: it builds no screen
+        // backend at all (on Wayland that would open the screen-share dialog and
+        // a PipeWire stream), so the fake ones stand in and no frame is sent.
         let backends = fakes::backends(a.private.as_ref().map(|_| FAKE_TARGET)).0;
         runner::run_with_output(CLIENT_NAME, &a, backends, RunHooks::fake(), print)
     } else {
@@ -423,6 +492,20 @@ mod tests {
             assert!(take_max_width(s(bad)).is_err(), "{bad:?}");
         }
         assert!(MAX_WIDTH_USAGE.contains("--max-width"));
+        let (rest, w, v) = take_linux_flags(s(&[
+            "--voice",
+            "--speak",
+            "--voice-file",
+            "hello.wav",
+            "--max-width",
+            "1280",
+            "--fake",
+        ]))
+        .unwrap();
+        assert_eq!(rest, s(&["--fake"]));
+        assert_eq!(w, Some(1280));
+        assert!(v.voice && v.speak && v.voice_file.as_deref() == Some(std::path::Path::new("hello.wav")));
+        assert!(take_linux_flags(s(&["--voice-file"])).is_err());
     }
 
     #[test]
