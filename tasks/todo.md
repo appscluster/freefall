@@ -238,13 +238,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Extend `clients/core/src/session.rs` and `clients/core/src/media.rs` to send `audio_in` PCM16 24 kHz mono binary frames (kind `2`), `input.audio.end`, `live.start`/`live.stop`, and receive `voice_out` binary frames (kind `3`) plus `live.state`/`live.transcript`/`live.activity` envelopes, validated against `protocol/freefall-protocol.v1.json`.
 
 **Acceptance criteria:**
-- [ ] `Client` exposes `send_audio_chunk(&[i16])`, `end_audio()`, `start_live()`, `stop_live()`, and a `voice_out` callback.
-- [ ] `session.create` advertises `voice.out` and `live` capabilities only when audio backends are enabled.
-- [ ] Protocol spec tests (`make test-protocol`) and `clients/core` unit tests pass.
+- [x] `Client` exposes `send_audio_pcm16(&[i16])`, `end_audio()`, `start_live()`, `stop_live()`, and a `set_voice_out` callback.
+- [x] `session.create` advertises `voice.out` and `live` capabilities only when enabled in `ClientConfig`.
+- [x] Protocol spec tests (`test_protocol_spec.py`, `freefall-protocol --test spec`, `freefall-client-core --test spec`) and `clients/core` unit tests pass.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-protocol`
-- [ ] Protocol check: `make test-protocol`
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-protocol`
+- [x] Protocol check: `.venv/bin/python -m pytest tests/test_protocol_spec.py`
 
 **Dependencies:** None
 

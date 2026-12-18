@@ -36,6 +36,10 @@ pub struct ClientConfig {
     /// the owner proof and fails unless the brain proves the same token, so
     /// nothing is captured for a program that only holds the port.
     pub owner_token: Option<String>,
+    /// Advertise the `live` capability (streaming mic audio & Live sessions).
+    pub live_capable: bool,
+    /// Advertise the `voice.out` capability (playing PCM16 24 kHz agent voice).
+    pub voice_out_capable: bool,
 }
 
 impl ClientConfig {
@@ -48,6 +52,8 @@ impl ClientConfig {
             confirm: ConfirmPolicy::Deny,
             platform: platform_of(client_name).map(str::to_string),
             owner_token: None,
+            live_capable: false,
+            voice_out_capable: false,
         }
     }
 }
@@ -88,6 +94,9 @@ pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 /// Interactive confirmation callback (`confirm.request` -> approved).
 /// Returning `false` (or stopping before/during the prompt) denies the action.
 pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
+/// Agent voice output callback (`MediaKind::VoiceOut`, PCM16 24 kHz mono).
+pub type VoiceOutHandler = Box<dyn FnMut(&[i16])>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -131,6 +140,7 @@ pub struct Client<T: Transport> {
     ids: u64,
     pub session: Option<String>,
     seq: u32,
+    audio_seq: u32,
     frames: VecDeque<(u32, Mapping)>,
     guard: FrameGuard,
     tables: VecDeque<(String, Vec<AxElement>)>,
@@ -150,6 +160,12 @@ pub struct Client<T: Transport> {
     monitor: Option<UserMonitor>,
     /// Optional interactive confirmation callback (TTY prompt or desktop UI).
     confirm_handler: Option<ConfirmHandler>,
+    /// Optional PCM16 24 kHz mono speaker playback callback.
+    voice_out: Option<VoiceOutHandler>,
+    /// Whether a Live voice session is currently active.
+    pub live_on: bool,
+    /// Transcripts received during Live mode.
+    pub live_transcripts: Vec<LiveTranscript>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -170,6 +186,7 @@ impl<T: Transport> Client<T> {
             ids: 0,
             session: None,
             seq: 0,
+            audio_seq: 0,
             frames: VecDeque::new(),
             guard,
             tables: VecDeque::new(),
@@ -182,6 +199,9 @@ impl<T: Transport> Client<T> {
             stopped: false,
             monitor: None,
             confirm_handler: None,
+            voice_out: None,
+            live_on: false,
+            live_transcripts: Vec::new(),
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -200,6 +220,38 @@ impl<T: Transport> Client<T> {
 
     pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
         self.confirm_handler = Some(handler);
+    }
+
+    pub fn set_voice_out(&mut self, handler: VoiceOutHandler) {
+        self.voice_out = Some(handler);
+    }
+
+    /// Stream one PCM16 24 kHz mono audio chunk to the brain (`MediaKind::AudioIn`).
+    pub fn send_audio_pcm16(&mut self, samples: &[i16]) -> Result<u32, String> {
+        self.audio_seq += 1;
+        let seq = self.audio_seq;
+        let mut payload = Vec::with_capacity(samples.len() * 2);
+        for s in samples {
+            payload.extend_from_slice(&s.to_le_bytes());
+        }
+        let bin = media::encode(MediaKind::AudioIn, self.now(), seq, &payload);
+        self.t.send_binary(bin)?;
+        Ok(seq)
+    }
+
+    /// End the current push-to-talk utterance (`input.audio.end`).
+    pub fn end_audio(&mut self) -> Result<(), String> {
+        self.send(ev::INPUT_AUDIO_END, &Empty {})
+    }
+
+    /// Start a Live multimodal voice/screen session (`live.start`).
+    pub fn start_live(&mut self, provider: Option<String>, speak: Option<bool>) -> Result<(), String> {
+        self.send(ev::LIVE_START, &LiveStart { provider, speak })
+    }
+
+    /// Stop the current Live session (`live.stop`).
+    pub fn stop_live(&mut self) -> Result<(), String> {
+        self.send(ev::LIVE_STOP, &Empty {})
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -225,6 +277,12 @@ impl<T: Transport> Client<T> {
         let mut capabilities = vec![CAPABILITIES[0].to_string()];
         if target_app.is_some() {
             capabilities.push(CAPABILITIES[1].to_string()); // element tables need a bound target
+        }
+        if self.cfg.live_capable {
+            capabilities.push(CAP_LIVE.to_string());
+        }
+        if self.cfg.voice_out_capable {
+            capabilities.push(CAP_VOICE_OUT.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -409,7 +467,10 @@ impl<T: Transport> Client<T> {
         let text = match self.t.recv(timeout)? {
             // Only when nothing has arrived: a stop already sent comes first.
             None => return self.run_queue().map(|_| None),
-            Some(Incoming::Binary(_)) => return Ok(None), // agent voice: not in this skeleton
+            Some(Incoming::Binary(bytes)) => {
+                self.handle_binary(&bytes);
+                return Ok(None);
+            }
             Some(Incoming::Closed) => return Err(closed(self.t.close_reason())),
             Some(Incoming::Text(t)) => t,
         };
@@ -480,8 +541,36 @@ impl<T: Transport> Client<T> {
                 )?;
             }
             BrainEvent::TaskUpdated(_) | BrainEvent::Other(_) => {}
+            BrainEvent::LiveState(ls) => {
+                self.live_on = ls.on;
+                if let Some(err) = &ls.error {
+                    self.log.push(format!("live error: {err}"));
+                }
+            }
+            BrainEvent::LiveTranscript(lt) => {
+                self.live_transcripts.push(lt.clone());
+            }
+            BrainEvent::LiveActivity(_) => {}
         }
         Ok(())
+    }
+
+    fn handle_binary(&mut self, bytes: &[u8]) {
+        if self.stopped {
+            return;
+        }
+        let Ok((MediaKind::VoiceOut, _, _, payload)) = media::decode(bytes) else {
+            return;
+        };
+        if let Some(handler) = self.voice_out.as_mut() {
+            let samples: Vec<i16> = payload
+                .chunks_exact(2)
+                .map(|c| i16::from_le_bytes([c[0], c[1]]))
+                .collect();
+            if !samples.is_empty() {
+                handler(&samples);
+            }
+        }
     }
 
     /// Run queued commands up to a `wait` that is not over, and send their
@@ -907,5 +996,105 @@ mod tests {
             !run_case(Some(Box::new(|_| true)), true),
             "Esc twice during confirm denies even if handler returned true"
         );
+    }
+
+    #[test]
+    fn audio_streaming_voice_out_and_live_events_match_wire_protocol() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        use crate::fakes;
+        use crate::transport::{Incoming, mem_pair};
+
+        let (client_end, mut brain) = mem_pair();
+        let created = encode(
+            ev::SESSION_CREATED,
+            Some("s_1"),
+            0.0,
+            1,
+            &json!({"session": "s_1", "brain": "test"}),
+        );
+        brain.send_text(created).unwrap();
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.live_capable = true;
+        cfg.voice_out_capable = true;
+        let mut c = Client::new(cfg, client_end, fakes::backends(None).0);
+
+        let heard = Rc::new(RefCell::new(Vec::<i16>::new()));
+        let heard_out = heard.clone();
+        c.set_voice_out(Box::new(move |samples| {
+            heard_out.borrow_mut().extend_from_slice(samples);
+        }));
+
+        c.start(Duration::from_secs(1)).unwrap();
+        let Some(Incoming::Text(create_msg)) = brain.recv(Duration::from_secs(1)).unwrap() else {
+            panic!("expected session.create");
+        };
+        let create_v: Value = serde_json::from_str(&create_msg).unwrap();
+        let caps: Vec<&str> = create_v["data"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(caps.contains(&CAP_LIVE) && caps.contains(&CAP_VOICE_OUT), "{caps:?}");
+
+        // Client -> brain audio_in + input.audio.end + live.start + live.stop.
+        let samples = [100i16, -200, 32767, -32768];
+        assert_eq!(c.send_audio_pcm16(&samples).unwrap(), 1);
+        c.end_audio().unwrap();
+        c.start_live(Some("gemini-live".into()), Some(true)).unwrap();
+        c.stop_live().unwrap();
+
+        let Some(Incoming::Binary(bin)) = brain.recv(Duration::from_secs(1)).unwrap() else {
+            panic!("expected binary audio_in");
+        };
+        let (kind, _, seq, payload) = media::decode(&bin).unwrap();
+        assert_eq!((kind, seq), (MediaKind::AudioIn, 1));
+        let decoded: Vec<i16> = payload
+            .chunks_exact(2)
+            .map(|p| i16::from_le_bytes([p[0], p[1]]))
+            .collect();
+        assert_eq!(decoded, samples);
+
+        for expected_type in [ev::INPUT_AUDIO_END, ev::LIVE_START, ev::LIVE_STOP] {
+            let Some(Incoming::Text(t)) = brain.recv(Duration::from_secs(1)).unwrap() else {
+                panic!("expected {expected_type}");
+            };
+            let v: Value = serde_json::from_str(&t).unwrap();
+            assert_eq!(v["type"], expected_type);
+        }
+
+        // Brain -> client live.state + live.transcript + voice_out binary frame.
+        brain
+            .send_text(encode(
+                ev::LIVE_STATE,
+                Some("s_1"),
+                1.0,
+                2,
+                &json!({"on": true, "provider": "fake-live", "audio_rate": 24000}),
+            ))
+            .unwrap();
+        brain
+            .send_text(encode(
+                ev::LIVE_TRANSCRIPT,
+                Some("s_1"),
+                1.1,
+                3,
+                &json!({"role": "agent", "text": "Done", "final": true}),
+            ))
+            .unwrap();
+        let voice_bytes: Vec<u8> = [42i16, -42].iter().flat_map(|s| s.to_le_bytes()).collect();
+        brain
+            .send_binary(media::encode(MediaKind::VoiceOut, 1.2, 1, &voice_bytes))
+            .unwrap();
+
+        c.pump(Duration::from_secs(1)).unwrap();
+        c.pump(Duration::from_secs(1)).unwrap();
+        c.pump(Duration::from_secs(1)).unwrap();
+        assert!(c.live_on);
+        assert_eq!(c.live_transcripts.len(), 1);
+        assert_eq!(c.live_transcripts[0].text, "Done");
+        assert_eq!(*heard.borrow(), vec![42i16, -42]);
     }
 }
