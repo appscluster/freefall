@@ -14,6 +14,8 @@ pub mod secrets;
 pub mod session_worker;
 pub mod settings;
 pub mod state;
+#[cfg(target_os = "linux")]
+pub mod tools;
 pub mod tray;
 pub mod ui;
 

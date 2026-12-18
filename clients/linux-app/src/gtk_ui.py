@@ -363,6 +363,63 @@ scrollbar slider {
 scrollbar slider:hover {
     background-color: #4A5061;
 }
+.ff-sidebar {
+    background-color: #15171C;
+    border-right: 1px solid rgba(255, 255, 255, 0.09);
+}
+.ff-nav-btn {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 7px;
+    color: #A4A9B5;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    font-weight: 500;
+    box-shadow: none;
+}
+.ff-nav-btn:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+    color: #F3F4F7;
+}
+.ff-nav-btn-active {
+    background-color: rgba(255, 114, 70, 0.18);
+    color: #FF8F61;
+    font-weight: 600;
+}
+.ff-badge-ready {
+    background-color: rgba(56, 201, 139, 0.16);
+    border: 1px solid rgba(56, 201, 139, 0.45);
+    border-radius: 999px;
+    color: #38C98B;
+    padding: 1px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+.ff-badge-missing {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    color: #A4A9B5;
+    padding: 1px 8px;
+    font-size: 10.5px;
+    font-weight: 600;
+}
+.ff-hist-row {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 7px;
+    padding: 6px 8px;
+    box-shadow: none;
+}
+.ff-hist-row:hover {
+    background-color: rgba(255, 255, 255, 0.05);
+}
+.ff-hist-row-selected {
+    background-color: rgba(255, 114, 70, 0.18);
+    border: 1px solid rgba(255, 114, 70, 0.45);
+}
 """
 
 
@@ -1309,11 +1366,17 @@ class FreefallWindow(Gtk.Window):
         self.ask_entry.grab_focus()
 
     def _open_settings(self) -> None:
-        self.stack.set_visible_child_name("settings")
+        if hasattr(self, "on_open_settings") and callable(self.on_open_settings):
+            self.on_open_settings()
+        else:
+            self.stack.set_visible_child_name("settings")
 
     def _open_history(self) -> None:
-        self._rebuild_history_view(self.history_search.get_text())
-        self.stack.set_visible_child_name("history")
+        if hasattr(self, "on_open_history") and callable(self.on_open_history):
+            self.on_open_history()
+        else:
+            self._rebuild_history_view(self.history_search.get_text())
+            self.stack.set_visible_child_name("history")
 
     def _on_submit(self, _entry: Gtk.Entry) -> None:
         text = self.ask_entry.get_text().strip()
@@ -2343,6 +2406,910 @@ class FreefallOverlay(Gtk.Window):
         cr.show_text(clipped)
 
 
+class SettingsWindow(Gtk.Window):
+    """7-pane Settings window (700 x 520) matching macOS SettingsView.swift:
+    General, Voice, Models, Safety, Shortcuts, Privacy, About."""
+
+    PANES = [
+        ("general", "General"),
+        ("voice", "Voice"),
+        ("models", "Models"),
+        ("safety", "Safety"),
+        ("shortcuts", "Shortcuts"),
+        ("privacy", "Privacy"),
+        ("about", "About"),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__(title="Freefall Settings")
+        self.set_default_size(700, 520)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.connect("delete-event", lambda _w, _e: (self.hide(), True)[1])
+
+        self._updating = False
+        self._presets: list[tuple[str, str]] = []
+        self._stt_presets: list[tuple[str, str]] = []
+        self._state: dict = {}
+        self._nav_buttons: dict[str, Gtk.Button] = {}
+        self._active_pane = "general"
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.add(outer)
+
+        # Left sidebar (170px)
+        sidebar = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        sidebar.set_size_request(170, -1)
+        sidebar.get_style_context().add_class("ff-sidebar")
+        sidebar.set_border_width(10)
+        outer.pack_start(sidebar, False, False, 0)
+
+        sb_hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sb_hdr.set_margin_bottom(10)
+        sb_hdr.set_margin_start(4)
+        sb_hdr.pack_start(DropMark(18), False, False, 0)
+        sb_lbl = Gtk.Label(label="Settings")
+        sb_lbl.get_style_context().add_class("ff-headline")
+        sb_hdr.pack_start(sb_lbl, False, False, 0)
+        sidebar.pack_start(sb_hdr, False, False, 0)
+
+        for key, label in self.PANES:
+            btn = Gtk.Button(label=label)
+            btn.set_alignment(0.0, 0.5)
+            btn.get_style_context().add_class("ff-nav-btn")
+            btn.connect("clicked", lambda _b, k=key: self.select_pane(k))
+            set_pointer_cursor(btn)
+            sidebar.pack_start(btn, False, False, 0)
+            self._nav_buttons[key] = btn
+
+        # Right column: pane title + scrollable stack + bottom Save bar
+        right = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        outer.pack_start(right, True, True, 0)
+
+        self.pane_title = Gtk.Label(label="General")
+        self.pane_title.set_xalign(0.0)
+        self.pane_title.set_margin_start(20)
+        self.pane_title.set_margin_top(14)
+        self.pane_title.set_margin_bottom(10)
+        self.pane_title.get_style_context().add_class("ff-title")
+        right.pack_start(self.pane_title, False, False, 0)
+
+        div_t = Gtk.Box()
+        div_t.get_style_context().add_class("ff-hairline")
+        right.pack_start(div_t, False, False, 0)
+
+        self.stack = Gtk.Stack()
+        self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
+        self.stack.set_transition_duration(100)
+        self.stack.add_named(self._pane_general(), "general")
+        self.stack.add_named(self._pane_voice(), "voice")
+        self.stack.add_named(self._pane_models(), "models")
+        self.stack.add_named(self._pane_safety(), "safety")
+        self.stack.add_named(self._pane_shortcuts(), "shortcuts")
+        self.stack.add_named(self._pane_privacy(), "privacy")
+        self.stack.add_named(self._pane_about(), "about")
+        right.pack_start(self.stack, True, True, 0)
+
+        div_b = Gtk.Box()
+        div_b.get_style_context().add_class("ff-hairline")
+        right.pack_start(div_b, False, False, 0)
+
+        foot = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        foot.set_margin_start(20)
+        foot.set_margin_end(20)
+        foot.set_margin_top(10)
+        foot.set_margin_bottom(10)
+        self.status_note = Gtk.Label(label="")
+        self.status_note.set_xalign(0.0)
+        self.status_note.set_ellipsize(Pango.EllipsizeMode.END)
+        self.status_note.get_style_context().add_class("ff-callout")
+        foot.pack_start(self.status_note, True, True, 0)
+
+        save_btn = Gtk.Button(label="Save & Restart Brain")
+        save_btn.get_style_context().add_class("ff-primary-btn")
+        save_btn.connect("clicked", self._on_save)
+        set_pointer_cursor(save_btn)
+        foot.pack_end(save_btn, False, False, 0)
+        right.pack_end(foot, False, False, 0)
+
+        self.select_pane("general")
+
+    def select_pane(self, key: str) -> None:
+        self._active_pane = key
+        self.stack.set_visible_child_name(key)
+        for k, label in self.PANES:
+            if k == key:
+                self.pane_title.set_text(label)
+            ctx = self._nav_buttons[k].get_style_context()
+            if k == key:
+                ctx.add_class("ff-nav-btn-active")
+            else:
+                ctx.remove_class("ff-nav-btn-active")
+
+    def _scroll_form(self) -> tuple[Gtk.ScrolledWindow, Gtk.Box]:
+        sc = Gtk.ScrolledWindow()
+        sc.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box.set_margin_start(20)
+        box.set_margin_end(20)
+        box.set_margin_top(14)
+        box.set_margin_bottom(16)
+        sc.add(box)
+        return sc, box
+
+    def _section(self, parent: Gtk.Box, title: str) -> Gtk.Box:
+        hdr = Gtk.Label(label=title.upper())
+        hdr.set_xalign(0.0)
+        hdr.get_style_context().add_class("ff-section-hdr")
+        parent.pack_start(hdr, False, False, 0)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.get_style_context().add_class("ff-card")
+        parent.pack_start(card, False, False, 0)
+        return card
+
+    def _toggle_row(self, parent: Gtk.Box, title: str, subtitle: str) -> Gtk.Switch:
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        l1 = Gtk.Label(label=title)
+        l1.set_xalign(0.0)
+        l1.get_style_context().add_class("ff-label")
+        l2 = Gtk.Label(label=subtitle)
+        l2.set_xalign(0.0)
+        l2.set_line_wrap(True)
+        l2.get_style_context().add_class("ff-caption")
+        col.pack_start(l1, False, False, 0)
+        col.pack_start(l2, False, False, 0)
+        row.pack_start(col, True, True, 0)
+        sw = Gtk.Switch()
+        sw.set_valign(Gtk.Align.CENTER)
+        set_pointer_cursor(sw)
+        row.pack_end(sw, False, False, 0)
+        parent.pack_start(row, False, False, 0)
+        return sw
+
+    def _pane_general(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        beh = self._section(box, "Companion & Behaviour")
+        self.sw_buddy = self._toggle_row(
+            beh,
+            "Show floating Drop buddy",
+            "Displays the Canopy orange Drop companion on your transparent desktop overlay.",
+        )
+        self.sw_follow = self._toggle_row(
+            beh,
+            "Follow my cursor",
+            "Keeps the Drop companion gently tracking your pointer while listening or acting.",
+        )
+        dr = self._section(box, "Drawing on screen")
+        self.sw_draw = self._toggle_row(
+            dr,
+            "Let Freefall draw on my screen",
+            "Boxes, circles, arrows, numbered steps and answer cards in Guide mode. Esc clears them.",
+        )
+        br = self._section(box, "Brain connection")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.gen_dot = DotIndicator(8, 0x38C98B)
+        self.gen_status = Gtk.Label(label="Connected to local brain")
+        self.gen_status.set_xalign(0.0)
+        self.gen_status.get_style_context().add_class("ff-body")
+        retry = Gtk.Button(label="Reconnect")
+        retry.get_style_context().add_class("ff-secondary-btn")
+        retry.connect("clicked", lambda _b: send_event({"type": "retry_connect"}))
+        set_pointer_cursor(retry)
+        row.pack_start(self.gen_dot, False, False, 0)
+        row.pack_start(self.gen_status, True, True, 0)
+        row.pack_end(retry, False, False, 0)
+        br.pack_start(row, False, False, 0)
+        return sc
+
+    def _pane_voice(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        stt_sec = self._section(box, "Speech to text")
+        l1 = Gtk.Label(label="Active speech-to-text backend")
+        l1.set_xalign(0.0)
+        l1.get_style_context().add_class("ff-caption")
+        stt_sec.pack_start(l1, False, False, 0)
+        self.stt_combo = Gtk.ComboBoxText()
+        stt_sec.pack_start(self.stt_combo, False, False, 0)
+
+        lang_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ll = Gtk.Label(label="Spoken language")
+        ll.set_xalign(0.0)
+        ll.get_style_context().add_class("ff-label")
+        lang_row.pack_start(ll, True, True, 0)
+        self.lang_combo = Gtk.ComboBoxText()
+        self._langs = [
+            ("Auto-detect", "auto"),
+            ("English", "en"),
+            ("Spanish", "es"),
+            ("French", "fr"),
+            ("German", "de"),
+            ("Arabic", "ar"),
+            ("Chinese", "zh"),
+            ("Japanese", "ja"),
+        ]
+        for lbl, _c in self._langs:
+            self.lang_combo.append_text(lbl)
+        self.lang_combo.set_active(0)
+        lang_row.pack_end(self.lang_combo, False, False, 0)
+        stt_sec.pack_start(lang_row, False, False, 0)
+
+        # On-device Speech Model Manager (mirrors SpeechModel.swift)
+        sm_sec = self._section(box, "On-device speech models")
+        sm_top = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sm_hint = Gtk.Label(label="Downloaded models run 100% locally on your machine.")
+        sm_hint.set_xalign(0.0)
+        sm_hint.get_style_context().add_class("ff-caption")
+        sm_top.pack_start(sm_hint, True, True, 0)
+        ref_btn = Gtk.Button(label="Refresh")
+        ref_btn.get_style_context().add_class("ff-secondary-btn")
+        ref_btn.connect("clicked", lambda _b: send_event({"type": "speech_model_action", "action": "refresh", "model": ""}))
+        set_pointer_cursor(ref_btn)
+        sm_top.pack_end(ref_btn, False, False, 0)
+        sm_sec.pack_start(sm_top, False, False, 0)
+        self.speech_models_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        sm_sec.pack_start(self.speech_models_box, False, False, 0)
+
+        # Spoken replies
+        sp_sec = self._section(box, "Spoken replies")
+        self.sw_speak = self._toggle_row(
+            sp_sec,
+            "Speak replies aloud",
+            "Reads Freefall answers locally (spd-say) or streams voice_out. Esc or Talk stops immediately.",
+        )
+        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        rl = Gtk.Label(label="Speech rate")
+        rl.get_style_context().add_class("ff-label")
+        rate_row.pack_start(rl, False, False, 0)
+        self.rate_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.rate_scale.set_draw_value(False)
+        self.rate_scale.set_size_request(180, -1)
+        rate_row.pack_start(self.rate_scale, True, True, 0)
+        test_btn = Gtk.Button(label="Play test reply")
+        test_btn.get_style_context().add_class("ff-secondary-btn")
+        test_btn.connect("clicked", lambda _b: send_event({"type": "test_speak"}))
+        set_pointer_cursor(test_btn)
+        rate_row.pack_end(test_btn, False, False, 0)
+        sp_sec.pack_start(rate_row, False, False, 0)
+        return sc
+
+    def _pane_models(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        m_sec = self._section(box, "Planner model")
+        self.model_combo = Gtk.ComboBoxText()
+        self.model_combo.connect("changed", self._on_model_combo)
+        m_sec.pack_start(self.model_combo, False, False, 0)
+        self.model_entry = Gtk.Entry()
+        self.model_entry.set_placeholder_text("vendor:model (e.g. openai-compatible:gh/claude-haiku-5.5)")
+        self.model_entry.get_style_context().add_class("ff-input")
+        m_sec.pack_start(self.model_entry, False, False, 0)
+
+        u_lbl = Gtk.Label(label="OpenAI-compatible Base URL (OmniRoute / vLLM / LM Studio)")
+        u_lbl.set_xalign(0.0)
+        u_lbl.get_style_context().add_class("ff-caption")
+        m_sec.pack_start(u_lbl, False, False, 0)
+        self.base_url_entry = Gtk.Entry()
+        self.base_url_entry.set_placeholder_text("http://127.0.0.1:20128/v1")
+        self.base_url_entry.get_style_context().add_class("ff-input")
+        m_sec.pack_start(self.base_url_entry, False, False, 0)
+
+        k_sec = self._section(box, "API keys (Secret Service keyring, never written to disk)")
+        self._key_slots = [
+            ("OPENAI_API_KEY", "openai"),
+            ("ANTHROPIC_API_KEY", "anthropic"),
+            ("GEMINI_API_KEY", "gemini"),
+            ("OPENROUTER_API_KEY", "openrouter"),
+            ("OPENAI_COMPATIBLE_API_KEY", "openai-compatible"),
+        ]
+        self.key_slot_combo = Gtk.ComboBoxText()
+        for env_name, _v in self._key_slots:
+            self.key_slot_combo.append_text(env_name)
+        self.key_slot_combo.set_active(0)
+        k_sec.pack_start(self.key_slot_combo, False, False, 0)
+
+        self.api_key_entry = Gtk.Entry()
+        self.api_key_entry.set_visibility(False)
+        self.api_key_entry.set_placeholder_text("Paste API key and click Save & Restart Brain")
+        self.api_key_entry.get_style_context().add_class("ff-input")
+        k_sec.pack_start(self.api_key_entry, False, False, 0)
+        return sc
+
+    def _pane_safety(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        sec = self._section(box, "Safety & Confirmation")
+        self.sw_confirm = self._toggle_row(
+            sec,
+            "Ask before sending, deleting, paying or entering a password",
+            "Confirmations default to deny when timed out or cancelled.",
+        )
+        cd_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        cd_lbl = Gtk.Label(label="Confirmation countdown (seconds)")
+        cd_lbl.set_xalign(0.0)
+        cd_lbl.get_style_context().add_class("ff-label")
+        cd_row.pack_start(cd_lbl, True, True, 0)
+        self.countdown_spin = Gtk.SpinButton.new_with_range(1, 10, 1)
+        cd_row.pack_end(self.countdown_spin, False, False, 0)
+        sec.pack_start(cd_row, False, False, 0)
+
+        self.sw_drive = self._toggle_row(
+            sec,
+            "Allow Drive mode (Mouse & Keyboard control)",
+            "Lets Freefall move your pointer, click, and type via XTest/Portal. Moving your mouse pauses; Esc twice stops.",
+        )
+
+        stop_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        sl = Gtk.Label(label="Emergency stop")
+        sl.set_xalign(0.0)
+        sl.get_style_context().add_class("ff-label")
+        kc = Gtk.Label(label="Esc Esc (always on)")
+        kc.get_style_context().add_class("ff-keycap")
+        stop_row.pack_start(sl, True, True, 0)
+        stop_row.pack_end(kc, False, False, 0)
+        sec.pack_start(stop_row, False, False, 0)
+        return sc
+
+    def _pane_shortcuts(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        sec = self._section(box, "Global Shortcuts")
+        for title, cap in (
+            ("Push to talk (hold from any app)", "Ctrl+Space"),
+            ("Stop everything", "Esc Esc"),
+            ("Confirm / cancel action", "Return / Esc"),
+            ("Clear Guide drawings", "Esc"),
+        ):
+            r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+            tl = Gtk.Label(label=title)
+            tl.set_xalign(0.0)
+            tl.get_style_context().add_class("ff-body")
+            kl = Gtk.Label(label=cap)
+            kl.get_style_context().add_class("ff-keycap")
+            r.pack_start(tl, True, True, 0)
+            r.pack_end(kl, False, False, 0)
+            sec.pack_start(r, False, False, 0)
+        return sc
+
+    def _pane_privacy(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        p_sec = self._section(box, "Private mode (share one app only)")
+        p_hint = Gtk.Label(label="Leave blank to share the whole screen, or pick a running app:")
+        p_hint.set_xalign(0.0)
+        p_hint.get_style_context().add_class("ff-caption")
+        p_sec.pack_start(p_hint, False, False, 0)
+        self.app_picker_combo = Gtk.ComboBoxText()
+        self.app_picker_combo.connect("changed", self._on_app_picked)
+        p_sec.pack_start(self.app_picker_combo, False, False, 0)
+        self.priv_entry = Gtk.Entry()
+        self.priv_entry.set_placeholder_text("Target app name (optional)")
+        self.priv_entry.get_style_context().add_class("ff-input")
+        p_sec.pack_start(self.priv_entry, False, False, 0)
+
+        mem_sec = self._section(box, "Local Memory (~/.freefall/memory.json)")
+        self.sw_memory = self._toggle_row(
+            mem_sec,
+            "Remember my recent tasks and preferences",
+            "Stored only on this computer. Sends a brief summary to the planner when enabled.",
+        )
+        self.mem_summary_lbl = Gtk.Label(label="Nothing remembered yet.")
+        self.mem_summary_lbl.set_xalign(0.0)
+        self.mem_summary_lbl.set_line_wrap(True)
+        self.mem_summary_lbl.get_style_context().add_class("ff-caption")
+        mem_sec.pack_start(self.mem_summary_lbl, False, False, 0)
+
+        pref_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.pref_entry = Gtk.Entry()
+        self.pref_entry.set_placeholder_text("Add preference (e.g. Sign emails as Abdul)")
+        self.pref_entry.get_style_context().add_class("ff-input")
+        pref_row.pack_start(self.pref_entry, True, True, 0)
+        add_pref = Gtk.Button(label="Add")
+        add_pref.get_style_context().add_class("ff-secondary-btn")
+        add_pref.connect("clicked", self._on_add_pref)
+        set_pointer_cursor(add_pref)
+        pref_row.pack_start(add_pref, False, False, 0)
+        clr_mem = Gtk.Button(label="Clear")
+        clr_mem.get_style_context().add_class("ff-secondary-btn")
+        clr_mem.connect("clicked", lambda _b: send_event({"type": "clear_memory"}))
+        set_pointer_cursor(clr_mem)
+        pref_row.pack_end(clr_mem, False, False, 0)
+        mem_sec.pack_start(pref_row, False, False, 0)
+
+        notes_sec = self._section(box, "Notes for one app")
+        self.notes_list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        notes_sec.pack_start(self.notes_list_box, False, False, 0)
+        n_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self.note_app_entry = Gtk.Entry()
+        self.note_app_entry.set_placeholder_text("App (e.g. Firefox)")
+        self.note_app_entry.set_size_request(130, -1)
+        self.note_app_entry.get_style_context().add_class("ff-input")
+        self.note_text_entry = Gtk.Entry()
+        self.note_text_entry.set_placeholder_text("One-line instruction for this app")
+        self.note_text_entry.get_style_context().add_class("ff-input")
+        add_note = Gtk.Button(label="Add note")
+        add_note.get_style_context().add_class("ff-secondary-btn")
+        add_note.connect("clicked", self._on_add_app_note)
+        set_pointer_cursor(add_note)
+        n_row.pack_start(self.note_app_entry, False, False, 0)
+        n_row.pack_start(self.note_text_entry, True, True, 0)
+        n_row.pack_end(add_note, False, False, 0)
+        notes_sec.pack_start(n_row, False, False, 0)
+        return sc
+
+    def _pane_about(self) -> Gtk.Widget:
+        sc, box = self._scroll_form()
+        sec = self._section(box, "Freefall for Linux")
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        row.pack_start(DropMark(36), False, False, 0)
+        col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        t1 = Gtk.Label(label="Freefall 0.3.0")
+        t1.set_xalign(0.0)
+        t1.get_style_context().add_class("ff-title")
+        t2 = Gtk.Label(label="Open source, model-agnostic voice & screen agent for Linux.")
+        t2.set_xalign(0.0)
+        t2.set_line_wrap(True)
+        t2.get_style_context().add_class("ff-callout")
+        col.pack_start(t1, False, False, 0)
+        col.pack_start(t2, False, False, 0)
+        row.pack_start(col, True, True, 0)
+        sec.pack_start(row, False, False, 0)
+
+        diag_sec = self._section(box, "Diagnostics")
+        d_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        copy_diag = Gtk.Button(label="Copy diagnostic report")
+        copy_diag.get_style_context().add_class("ff-secondary-btn")
+        copy_diag.connect("clicked", self._on_copy_diag)
+        set_pointer_cursor(copy_diag)
+        self.diag_note = Gtk.Label(label="")
+        self.diag_note.get_style_context().add_class("ff-caption")
+        d_row.pack_start(copy_diag, False, False, 0)
+        d_row.pack_start(self.diag_note, False, False, 0)
+        diag_sec.pack_start(d_row, False, False, 0)
+        return sc
+
+    def _on_model_combo(self, combo: Gtk.ComboBoxText) -> None:
+        if self._updating:
+            return
+        idx = combo.get_active()
+        if 0 <= idx < len(self._presets):
+            self.model_entry.set_text(self._presets[idx][1])
+
+    def _on_app_picked(self, combo: Gtk.ComboBoxText) -> None:
+        if self._updating:
+            return
+        txt = combo.get_active_text() or ""
+        if txt == "(Whole screen)":
+            self.priv_entry.set_text("")
+        elif txt:
+            self.priv_entry.set_text(txt)
+
+    def _on_add_pref(self, _b: Gtk.Button) -> None:
+        txt = self.pref_entry.get_text().strip()
+        if txt:
+            self.pref_entry.set_text("")
+            send_event({"type": "add_preference", "text": txt})
+
+    def _on_add_app_note(self, _b: Gtk.Button) -> None:
+        app = self.note_app_entry.get_text().strip()
+        note = self.note_text_entry.get_text().strip()
+        if app and note:
+            self.note_text_entry.set_text("")
+            send_event({"type": "app_note_action", "action": "add", "app": app, "note": note})
+
+    def _on_copy_diag(self, _b: Gtk.Button) -> None:
+        st = self._state
+        report = (
+            f"Freefall Linux 0.3.0\n"
+            f"Connection: {st.get('conn_status')}\n"
+            f"Provider: {st.get('provider')}\n"
+            f"STT: {st.get('stt')}\n"
+            f"Mode: {st.get('mode')} | Drive allowed: {st.get('drive_consent')}\n"
+            f"Buddy: {st.get('show_buddy')} | Drawings: {st.get('drawing_on')}\n"
+        )
+        cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+        cb.set_text(report, -1)
+        cb.store()
+        self.diag_note.set_text("Copied to clipboard")
+
+    def _on_save(self, _b: Gtk.Button) -> None:
+        provider = self.model_entry.get_text().strip()
+        stt_idx = self.stt_combo.get_active()
+        stt = self._stt_presets[stt_idx][1] if 0 <= stt_idx < len(self._stt_presets) else "whisper:small"
+        lang_idx = self.lang_combo.get_active()
+        lang = self._langs[lang_idx][1] if 0 <= lang_idx < len(self._langs) else "auto"
+        slot_idx = self.key_slot_combo.get_active()
+        key_vendor = self._key_slots[slot_idx][1] if 0 <= slot_idx < len(self._key_slots) else ""
+        api_key = self.api_key_entry.get_text()
+        self.api_key_entry.set_text("")
+        self.status_note.set_text("Saving and restarting brain…")
+        send_event(
+            {
+                "type": "save_settings",
+                "provider": provider,
+                "stt": stt,
+                "private_app": self.priv_entry.get_text().strip(),
+                "allow_drive": self.sw_drive.get_active(),
+                "speak_replies": self.sw_speak.get_active(),
+                "show_buddy": self.sw_buddy.get_active(),
+                "follow_cursor": self.sw_follow.get_active(),
+                "drawing_on": self.sw_draw.get_active(),
+                "memory_enabled": self.sw_memory.get_active(),
+                "confirm_risky": self.sw_confirm.get_active(),
+                "countdown_s": int(self.countdown_spin.get_value()),
+                "voice_language": lang,
+                "voice_rate": int(self.rate_scale.get_value()),
+                "openai_compatible_base_url": self.base_url_entry.get_text().strip(),
+                "api_key_vendor": key_vendor,
+                "api_key": api_key,
+            }
+        )
+
+    def sync_state(self, msg: dict) -> None:
+        self._state = msg
+        self._updating = True
+        try:
+            conn = msg.get("conn_status", "connected")
+            self.gen_dot.set_color(0x38C98B if conn == "connected" else (0xFFBB2E if conn == "connecting" else 0xFF5577))
+            self.gen_status.set_text(
+                "Connected to local brain" if conn == "connected" else (msg.get("conn_detail") or conn)
+            )
+            self.sw_buddy.set_active(bool(msg.get("show_buddy", True)))
+            self.sw_follow.set_active(bool(msg.get("follow_cursor", True)))
+            self.sw_draw.set_active(bool(msg.get("drawing_on", True)))
+            self.sw_speak.set_active(bool(msg.get("speak_replies", False)))
+            self.sw_drive.set_active(bool(msg.get("drive_consent", False)))
+            self.sw_confirm.set_active(bool(msg.get("confirm_risky", True)))
+            self.sw_memory.set_active(bool(msg.get("memory_enabled", False)))
+            self.countdown_spin.set_value(int(msg.get("countdown_s", 5)))
+            self.rate_scale.set_value(int(msg.get("voice_rate", 50)))
+
+            provider = msg.get("provider", "fake:demo")
+            presets = msg.get("presets") or []
+            new_p = [(str(p[0]), str(p[1])) for p in presets]
+            if new_p and new_p != self._presets:
+                self._presets = new_p
+                self.model_combo.remove_all()
+                ai = 0
+                for i, (lbl, spec) in enumerate(self._presets):
+                    self.model_combo.append_text(f"{lbl}  ({spec})")
+                    if spec == provider:
+                        ai = i
+                self.model_combo.set_active(ai)
+            if not self.model_entry.has_focus():
+                self.model_entry.set_text(provider)
+
+            base_url = msg.get("openai_compatible_base_url") or ""
+            if not self.base_url_entry.has_focus():
+                self.base_url_entry.set_text(base_url)
+
+            stt = msg.get("stt", "whisper:small")
+            stt_presets = msg.get("stt_presets") or []
+            new_s = [(str(p[0]), str(p[1])) for p in stt_presets]
+            if new_s and (new_s != self._stt_presets or self.stt_combo.get_active() == -1):
+                self._stt_presets = new_s
+                self.stt_combo.remove_all()
+                si = 0
+                for i, (lbl, spec) in enumerate(self._stt_presets):
+                    self.stt_combo.append_text(f"{lbl}  ({spec})")
+                    if spec == stt:
+                        si = i
+                self.stt_combo.set_active(si)
+
+            lang = msg.get("voice_language", "auto")
+            for i, (_lbl, code) in enumerate(self._langs):
+                if code == lang:
+                    self.lang_combo.set_active(i)
+                    break
+
+            priv = msg.get("private_app") or ""
+            if not self.priv_entry.has_focus():
+                self.priv_entry.set_text(priv)
+
+            # Running apps picker
+            apps = msg.get("running_apps") or []
+            self.app_picker_combo.remove_all()
+            self.app_picker_combo.append_text("(Whole screen)")
+            a_idx = 0
+            for i, app in enumerate(apps, start=1):
+                self.app_picker_combo.append_text(str(app))
+                if str(app) == priv:
+                    a_idx = i
+            self.app_picker_combo.set_active(a_idx)
+
+            # Speech model statuses
+            for child in self.speech_models_box.get_children():
+                self.speech_models_box.remove(child)
+            statuses = msg.get("speech_status") or []
+            if not statuses:
+                lbl = Gtk.Label(label="Click Refresh to inspect on-device speech models.")
+                lbl.set_xalign(0.0)
+                lbl.get_style_context().add_class("ff-caption")
+                self.speech_models_box.pack_start(lbl, False, False, 0)
+            else:
+                for mid, st in statuses:
+                    r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    ml = Gtk.Label(label=str(mid))
+                    ml.set_xalign(0.0)
+                    ml.get_style_context().add_class("ff-mono")
+                    badge = Gtk.Label(label=str(st))
+                    badge.get_style_context().add_class("ff-badge-ready" if st == "ready" else "ff-badge-missing")
+                    act_name = "remove" if st == "ready" else "install"
+                    act_lbl = "Remove" if st == "ready" else "Install"
+                    btn = Gtk.Button(label=act_lbl)
+                    btn.get_style_context().add_class("ff-secondary-btn")
+                    btn.connect(
+                        "clicked",
+                        lambda _b, a=act_name, m=str(mid): send_event(
+                            {"type": "speech_model_action", "action": a, "model": m}
+                        ),
+                    )
+                    set_pointer_cursor(btn)
+                    r.pack_start(ml, True, True, 0)
+                    r.pack_start(badge, False, False, 0)
+                    r.pack_end(btn, False, False, 0)
+                    self.speech_models_box.pack_start(r, False, False, 0)
+            self.speech_models_box.show_all()
+
+            # Memory summary
+            prefs = msg.get("memory_preferences") or []
+            mtasks = msg.get("memory_tasks") or []
+            if not prefs and not mtasks:
+                self.mem_summary_lbl.set_text("Nothing remembered yet.")
+            else:
+                lines = [f"Preference: {p}" for p in prefs[:4]] + [f"Task: {t}" for t in mtasks[:4]]
+                self.mem_summary_lbl.set_text("\n".join(lines))
+
+            # Per-app notes list
+            for child in self.notes_list_box.get_children():
+                self.notes_list_box.remove(child)
+            raw_notes = msg.get("app_notes_json")
+            apps_map = {}
+            if raw_notes:
+                try:
+                    parsed = json.loads(raw_notes)
+                    apps_map = parsed.get("apps") or {}
+                except Exception:
+                    apps_map = {}
+            if not apps_map:
+                nl = Gtk.Label(label="No per-app notes yet.")
+                nl.set_xalign(0.0)
+                nl.get_style_context().add_class("ff-caption")
+                self.notes_list_box.pack_start(nl, False, False, 0)
+            else:
+                for app_name, note_lines in sorted(apps_map.items()):
+                    r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    txt = f"{app_name}: {'; '.join(str(x) for x in note_lines[:2])}"
+                    al = Gtk.Label(label=txt)
+                    al.set_xalign(0.0)
+                    al.set_ellipsize(Pango.EllipsizeMode.END)
+                    al.get_style_context().add_class("ff-caption")
+                    rm = Gtk.Button(label="Remove")
+                    rm.get_style_context().add_class("ff-link-btn")
+                    rm.connect(
+                        "clicked",
+                        lambda _b, a=str(app_name): send_event(
+                            {"type": "app_note_action", "action": "remove", "app": a, "note": ""}
+                        ),
+                    )
+                    set_pointer_cursor(rm)
+                    r.pack_start(al, True, True, 0)
+                    r.pack_end(rm, False, False, 0)
+                    self.notes_list_box.pack_start(r, False, False, 0)
+            self.notes_list_box.show_all()
+
+            fb = msg.get("feedback")
+            if fb:
+                self.status_note.set_text(str(fb))
+        finally:
+            self._updating = False
+
+
+class HistoryWindow(Gtk.Window):
+    """Split-pane History window (760 x 500) matching macOS HistoryView.swift."""
+
+    def __init__(self) -> None:
+        super().__init__(title="Freefall History")
+        self.set_default_size(760, 500)
+        self.set_position(Gtk.WindowPosition.CENTER)
+        self.connect("delete-event", lambda _w, _e: (self.hide(), True)[1])
+
+        self._tasks: list[dict] = []
+        self._selected_id: str | None = None
+
+        outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
+        self.add(outer)
+
+        # Left sidebar (250px): search + Today/Yesterday/Earlier grouped list
+        left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        left.set_size_request(250, -1)
+        left.get_style_context().add_class("ff-sidebar")
+        left.set_border_width(10)
+        outer.pack_start(left, False, False, 0)
+
+        self.search_entry = Gtk.Entry()
+        self.search_entry.set_placeholder_text("Search tasks")
+        self.search_entry.get_style_context().add_class("ff-input")
+        self.search_entry.connect("changed", lambda _e: self._rebuild_list())
+        left.pack_start(self.search_entry, False, False, 0)
+
+        l_scroll = Gtk.ScrolledWindow()
+        l_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.list_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
+        l_scroll.add(self.list_box)
+        left.pack_start(l_scroll, True, True, 0)
+
+        # Right detail pane
+        r_scroll = Gtk.ScrolledWindow()
+        r_scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        self.detail_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.detail_box.set_margin_start(20)
+        self.detail_box.set_margin_end(20)
+        self.detail_box.set_margin_top(18)
+        self.detail_box.set_margin_bottom(18)
+        r_scroll.add(self.detail_box)
+        outer.pack_start(r_scroll, True, True, 0)
+
+    def sync_tasks(self, tasks: list[dict]) -> None:
+        self._tasks = list(tasks)
+        if self._selected_id is None and self._tasks:
+            self._selected_id = str(self._tasks[0].get("id", ""))
+        self._rebuild_list()
+        self._rebuild_detail()
+
+    def _filtered(self) -> list[dict]:
+        q = self.search_entry.get_text().strip().lower()
+        return [t for t in self._tasks if not q or q in str(t.get("title", "")).lower()]
+
+    def _rebuild_list(self) -> None:
+        for child in self.list_box.get_children():
+            self.list_box.remove(child)
+        vis = self._filtered()
+        if not vis:
+            lbl = Gtk.Label(label="No tasks yet.")
+            lbl.set_xalign(0.0)
+            lbl.get_style_context().add_class("ff-callout")
+            self.list_box.pack_start(lbl, False, False, 6)
+            self.list_box.show_all()
+            return
+        now_day = time.localtime().tm_yday
+        groups: dict[str, list[dict]] = {"Today": [], "Yesterday": [], "Earlier": []}
+        for t in vis:
+            ms = int(t.get("started_ms") or 0)
+            day = time.localtime(ms / 1000.0).tm_yday if ms > 0 else now_day
+            if day == now_day:
+                groups["Today"].append(t)
+            elif day == now_day - 1:
+                groups["Yesterday"].append(t)
+            else:
+                groups["Earlier"].append(t)
+        for gname in ("Today", "Yesterday", "Earlier"):
+            items = groups[gname]
+            if not items:
+                continue
+            gh = Gtk.Label(label=gname.upper())
+            gh.set_xalign(0.0)
+            gh.set_margin_top(6)
+            gh.get_style_context().add_class("ff-section-hdr")
+            self.list_box.pack_start(gh, False, False, 0)
+            for t in items:
+                tid = str(t.get("id", ""))
+                btn = Gtk.Button()
+                btn.get_style_context().add_class("ff-hist-row")
+                if tid == self._selected_id:
+                    btn.get_style_context().add_class("ff-hist-row-selected")
+                row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                row.pack_start(DotIndicator(7, 0x38C98B if t.get("landed") else 0xFF5577), False, False, 0)
+                tl = Gtk.Label(label=str(t.get("title", "")))
+                tl.set_xalign(0.0)
+                tl.set_ellipsize(Pango.EllipsizeMode.END)
+                tl.get_style_context().add_class("ff-body")
+                row.pack_start(tl, True, True, 0)
+                dl = Gtk.Label(label=format_duration_ms(int(t.get("duration_ms") or 0)))
+                dl.get_style_context().add_class("ff-mono")
+                row.pack_end(dl, False, False, 0)
+                btn.add(row)
+                btn.connect("clicked", lambda _b, i=tid: self._select(i))
+                set_pointer_cursor(btn)
+                self.list_box.pack_start(btn, False, False, 0)
+        self.list_box.show_all()
+
+    def _select(self, tid: str) -> None:
+        self._selected_id = tid
+        self._rebuild_list()
+        self._rebuild_detail()
+
+    def _rebuild_detail(self) -> None:
+        for child in self.detail_box.get_children():
+            self.detail_box.remove(child)
+        vis = self._filtered()
+        task = next((t for t in vis if str(t.get("id", "")) == self._selected_id), vis[0] if vis else None)
+        if task is None:
+            empty = Gtk.Label(label="Select a task on the left to inspect its actions and timing.")
+            empty.set_xalign(0.0)
+            empty.get_style_context().add_class("ff-callout")
+            self.detail_box.pack_start(empty, False, False, 12)
+            self.detail_box.show_all()
+            return
+
+        title = Gtk.Label(label=str(task.get("title", "")))
+        title.set_xalign(0.0)
+        title.set_line_wrap(True)
+        title.get_style_context().add_class("ff-title")
+        self.detail_box.pack_start(title, False, False, 0)
+
+        steps = task.get("steps") or []
+        meta = Gtk.Label(
+            label=f"{str(task.get('mode', '')).capitalize()} · {len(steps)} actions · {format_duration_ms(int(task.get('duration_ms') or 0))}"
+        )
+        meta.set_xalign(0.0)
+        meta.get_style_context().add_class("ff-callout")
+        self.detail_box.pack_start(meta, False, False, 0)
+
+        notes = task.get("notes") or []
+        if notes:
+            ncard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            ncard.get_style_context().add_class("ff-card")
+            nl = Gtk.Label(label="\n".join(str(n) for n in notes))
+            nl.set_xalign(0.0)
+            nl.set_line_wrap(True)
+            nl.set_selectable(True)
+            nl.get_style_context().add_class("ff-body")
+            ncard.pack_start(nl, False, False, 0)
+            self.detail_box.pack_start(ncard, False, False, 0)
+
+        # Action timing list
+        if steps:
+            scard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            scard.get_style_context().add_class("ff-card")
+            max_ms = max(1, max(int(s.get("duration_ms") or 0) for s in steps))
+            for i, s in enumerate(steps, start=1):
+                r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                st = s.get("status", "done")
+                r.pack_start(DotIndicator(7, 0x38C98B if st == "done" else 0xFF5577), False, False, 0)
+                sl = Gtk.Label(label=f"{i}. {s.get('text', '')}")
+                sl.set_xalign(0.0)
+                sl.set_ellipsize(Pango.EllipsizeMode.END)
+                sl.get_style_context().add_class("ff-body")
+                r.pack_start(sl, True, True, 0)
+                dur = int(s.get("duration_ms") or 0)
+                pb = Gtk.ProgressBar()
+                pb.set_fraction(min(1.0, max(0.06, dur / max_ms)))
+                pb.set_size_request(80, 6)
+                pb.set_valign(Gtk.Align.CENTER)
+                r.pack_start(pb, False, False, 0)
+                dl = Gtk.Label(label=format_duration_ms(dur))
+                dl.get_style_context().add_class("ff-mono")
+                r.pack_end(dl, False, False, 0)
+                scard.pack_start(r, False, False, 0)
+            self.detail_box.pack_start(scard, False, False, 0)
+
+        # Replay in Dry-run + Copy log
+        btns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        t_title = str(task.get("title", ""))
+        replay = Gtk.Button(label="Replay in Dry-run")
+        replay.get_style_context().add_class("ff-secondary-btn")
+        replay.connect(
+            "clicked",
+            lambda _b, prompt=t_title: (
+                send_event({"type": "set_mode", "mode": "dry-run"}),
+                send_event({"type": "submit", "prompt": prompt, "replay": True}),
+            ),
+        )
+        set_pointer_cursor(replay)
+        btns.pack_start(replay, False, False, 0)
+
+        copy_log = Gtk.Button(label="Copy log")
+        copy_log.get_style_context().add_class("ff-secondary-btn")
+        log_text = "\n".join(f"{s.get('text', '')}\t{format_duration_ms(int(s.get('duration_ms') or 0))}" for s in steps)
+        copy_log.connect(
+            "clicked",
+            lambda _b, txt=log_text: (
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).set_text(txt or t_title, -1),
+                Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD).store(),
+            ),
+        )
+        set_pointer_cursor(copy_log)
+        btns.pack_start(copy_log, False, False, 0)
+        self.detail_box.pack_start(btns, False, False, 0)
+        self.detail_box.show_all()
+
+
 def main() -> None:
     provider = Gtk.CssProvider()
     provider.load_from_data(CSS)
@@ -2353,6 +3320,19 @@ def main() -> None:
     )
 
     win = FreefallWindow()
+    settings_win = SettingsWindow()
+    history_win = HistoryWindow()
+
+    def open_settings_win() -> None:
+        settings_win.show_all()
+        settings_win.present()
+
+    def open_history_win() -> None:
+        history_win.show_all()
+        history_win.present()
+
+    win.on_open_settings = open_settings_win
+    win.on_open_history = open_history_win
     win.show_all()
 
     screen = Gdk.Screen.get_default()
@@ -2368,8 +3348,26 @@ def main() -> None:
             if overlay is not None:
                 overlay.apply_message(msg)
             return False
-        if kind == "quit" and overlay is not None:
-            overlay.hide()
+        if kind == "open_window":
+            w = msg.get("window")
+            if w == "settings":
+                open_settings_win()
+            elif w == "history":
+                open_history_win()
+            else:
+                win.show_all()
+                win.present()
+            return False
+        if kind == "quit":
+            if overlay is not None:
+                overlay.hide()
+            settings_win.hide()
+            history_win.hide()
+            Gtk.main_quit()
+            return False
+        if kind == "state":
+            settings_win.sync_state(msg)
+            history_win.sync_tasks(msg.get("recent_tasks") or [])
         return win.apply_message(msg)
 
     def reader() -> None:

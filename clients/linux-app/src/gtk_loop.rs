@@ -19,6 +19,7 @@ use crate::overlay::OverlayHost;
 use crate::session_worker::{SessionCommand, SessionEvent, SessionHandle, SessionParams};
 use crate::settings::{self, OnboardingStep};
 use crate::state::{AppStatus, provider_display_name};
+use crate::tools::{self, SpeechJobResult};
 use crate::tray::{TrayAction, TrayState};
 use crate::{InteractiveContext, LocalSpeaker, is_local_vision_provider, start_global_ptt_monitor};
 
@@ -103,8 +104,10 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut current_task: Option<TaskRecord> = None;
     let mut feedback: Option<String> = None;
     let mut feedback_is_error = false;
-    let speech_status: Vec<(String, String)> = Vec::new();
-    let running_apps: Vec<String> = Vec::new();
+    let mut speech_status: Vec<(String, String)> = tools::fetch_speech_model_status();
+    let mut speech_job: Option<std::sync::mpsc::Receiver<SpeechJobResult>> = None;
+    let mut running_apps: Vec<String> = tools::list_running_apps();
+    let mut app_notes_json: Option<String> = tools::run_app_notes("list", "", "");
 
     // Start persistent WebSocket session immediately!
     let initial_params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
@@ -129,7 +132,8 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                    feedback: Option<&str>,
                    feedback_is_error: bool,
                    speech_status: &[(String, String)],
-                   running_apps: &[String]| {
+                   running_apps: &[String],
+                   app_notes_json: Option<&str>| {
         let sending_text = build_sending_text(&settings.provider, ctrl.private_app.as_deref());
         gtk.send_state(&UiSnapshot {
             view,
@@ -152,7 +156,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             feedback_is_error,
             speech_status,
             running_apps,
-            app_notes_json: None,
+            app_notes_json,
         });
     };
 
@@ -177,6 +181,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
         feedback_is_error,
         &speech_status,
         &running_apps,
+        app_notes_json.as_deref(),
     );
 
     loop {
@@ -313,6 +318,19 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     dirty = true;
                 }
             }
+        }
+
+        // 3b. Poll background speech-model install/remove job.
+        if let Some(rx) = &speech_job
+            && let Ok(res) = rx.try_recv()
+        {
+            if !res.statuses.is_empty() {
+                speech_status = res.statuses;
+            }
+            feedback = Some(res.message);
+            feedback_is_error = !res.ok;
+            speech_job = None;
+            dirty = true;
         }
 
         // 4. Persistent Session events (live timeline, answers, errors, Live state).
@@ -806,7 +824,20 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         });
                     }
                 }
-                GtkEvent::SpeechModelAction { .. } | GtkEvent::AppNoteAction { .. } => {}
+                GtkEvent::SpeechModelAction { action, model } => {
+                    if action == "refresh" {
+                        speech_status = tools::fetch_speech_model_status();
+                        running_apps = tools::list_running_apps();
+                    } else if speech_job.is_none() {
+                        feedback = Some(format!("Running speech-model {action} {model}…"));
+                        feedback_is_error = false;
+                        speech_job = Some(tools::spawn_speech_model_job(action, model));
+                    }
+                }
+                GtkEvent::AppNoteAction { action, app, note } => {
+                    app_notes_json = tools::run_app_notes(&action, &app, &note);
+                    running_apps = tools::list_running_apps();
+                }
                 GtkEvent::ConfirmReply { approved, .. } => {
                     if let Some(outcome) = confirm_pill.resolve_explicit(approved, now) {
                         match outcome {
@@ -889,6 +920,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 feedback_is_error,
                 &speech_status,
                 &running_apps,
+                app_notes_json.as_deref(),
             );
             overlay.sync(&ctrl.status, &ctrl.indicator(), &confirm_pill, now);
         }
