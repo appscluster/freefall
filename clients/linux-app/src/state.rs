@@ -110,7 +110,7 @@ impl AppController {
             status: AppStatus::Idle,
             active_task: None,
             steps: Vec::new(),
-            max_steps: 12,
+            max_steps: 60,
         }
     }
 
@@ -250,11 +250,11 @@ mod tests {
         let mut ctrl = AppController::new("Local");
         assert!(ctrl.submit_task("   ").is_err());
         ctrl.submit_task("check status").unwrap();
-        for i in 0..20 {
+        for i in 0..80 {
             ctrl.mark_working(format!("step {i}"));
         }
-        assert_eq!(ctrl.steps.len(), 12);
-        assert_eq!(ctrl.steps.last().unwrap(), "step 19");
+        assert_eq!(ctrl.steps.len(), 60);
+        assert_eq!(ctrl.steps.last().unwrap(), "step 79");
         ctrl.mark_done("complete");
         assert!(!ctrl.status.is_active());
         assert!(ctrl.active_task.is_none());

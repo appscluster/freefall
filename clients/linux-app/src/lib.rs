@@ -254,6 +254,10 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
     if args.allow_drive {
         settings.allow_drive = true;
     }
+    // Local vision models (Ollama/LM Studio/vLLM) answer 2-3x faster at <=1280px wide.
+    if is_local_vision_provider(&settings.provider) {
+        freefall_linux::pixels::set_frame_width(1280);
+    }
 
     let secret_store: Box<dyn SecretStore> = match secrets::open_system_secrets() {
         Ok(store) => store,
@@ -326,7 +330,7 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
             fake: args.fake,
             yes: args.yes || settings.disclosure_accepted,
             confirm_bridge: None,
-            draw_bridge: Some(DrawBridge::new()),
+            draw_bridge: (ctrl.mode == Mode::Guide).then(DrawBridge::new),
         });
         loop {
             match run.rx.recv_timeout(Duration::from_millis(50)) {
@@ -671,8 +675,9 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                                     fake: args.fake,
                                     yes: args.yes || settings.disclosure_accepted,
                                     confirm_bridge: Some(confirm_bridge.clone()),
-                                    draw_bridge: Some(draw_bridge.clone()),
+                                    draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
                                 }));
+                                ctrl.push_step(format!("Capturing screen & thinking with {}...", settings.provider));
                             }
                             Err(e) => {
                                 feedback = Some(e);
@@ -689,7 +694,11 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
             while let Ok(wev) = run.rx.try_recv() {
                 dirty = true;
                 match wev {
-                    WorkerEvent::Line(l) => ctrl.mark_working(l),
+                    WorkerEvent::Line(l) => {
+                        if let Some(clean) = format_activity_line(&l) {
+                            ctrl.mark_working(clean);
+                        }
+                    }
                     WorkerEvent::Done(s) => {
                         ctrl.mark_done(s);
                         feedback = None;
@@ -949,7 +958,7 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
                                         fake: args.fake,
                                         yes: args.yes || settings.disclosure_accepted,
                                         confirm_bridge: Some(confirm_bridge.clone()),
-                                        draw_bridge: Some(draw_bridge.clone()),
+                                        draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
                                     }));
                                 }
                                 Err(e) => model.feedback = Some(e),
@@ -985,8 +994,9 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
                                     fake: args.fake,
                                     yes: args.yes || settings.disclosure_accepted,
                                     confirm_bridge: Some(confirm_bridge.clone()),
-                                    draw_bridge: Some(draw_bridge.clone()),
+                                    draw_bridge: (ctrl.mode == Mode::Guide).then(|| draw_bridge.clone()),
                                 }));
+                                ctrl.push_step(format!("Capturing screen & thinking with {}...", settings.provider));
                             }
                             Err(e) => model.feedback = Some(e),
                         }
@@ -1000,7 +1010,11 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
             while let Ok(wev) = run.rx.try_recv() {
                 dirty = true;
                 match wev {
-                    WorkerEvent::Line(l) => ctrl.mark_working(l),
+                    WorkerEvent::Line(l) => {
+                        if let Some(clean) = format_activity_line(&l) {
+                            ctrl.mark_working(clean);
+                        }
+                    }
                     WorkerEvent::Done(s) => {
                         ctrl.mark_done(s);
                         finished = true;
@@ -1028,6 +1042,33 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
 
         std::thread::sleep(Duration::from_millis(25));
     }
+}
+
+/// True for local OpenAI-compatible servers where 1280px frames cut vision latency dramatically.
+fn is_local_vision_provider(spec: &str) -> bool {
+    let lower = spec.trim().to_ascii_lowercase();
+    lower.starts_with("ollama:") || lower.starts_with("lmstudio:") || lower.starts_with("vllm:")
+}
+
+/// Format raw runner lines into crisp, scannable desktop Activity entries.
+fn format_activity_line(line: &str) -> Option<String> {
+    let trimmed = line.trim();
+    if trimmed.is_empty()
+        || trimmed.starts_with("session ")
+        || trimmed.starts_with("brain verified")
+        || trimmed.starts_with("hosted services:")
+        || trimmed.starts_with("consent:")
+        || trimmed.starts_with("Freefall is sharing ")
+    {
+        return None;
+    }
+    if let Some(answer) = trimmed.strip_prefix("say:") {
+        return Some(format!("Freefall: {}", answer.trim()));
+    }
+    if let Some(status) = trimmed.strip_prefix("status:") {
+        return Some(format!("Status: {}", status.trim()));
+    }
+    Some(trimmed.to_string())
 }
 
 #[cfg(test)]

@@ -164,8 +164,14 @@ window {
     color: #ffffff;
 }
 .mode-btn:disabled {
-    color: #5b6578;
-    background-color: #161a22;
+    color: #96a2b8;
+    background-color: #191e28;
+    border-color: #272f3f;
+}
+.mode-btn:checked:disabled {
+    color: #dbeafe;
+    background-color: #1e3a6e;
+    border-color: #3b82f6;
 }
 .panel-box {
     background-color: #0e1116;

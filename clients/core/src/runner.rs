@@ -323,11 +323,50 @@ pub fn run_with_output(
     }
     c.send_text(text)?;
     let start = Instant::now();
-    let outcome = wait_for_task(&mut c, Duration::from_secs(a.seconds), || start.elapsed());
+    let mut emitted_results = 0usize;
+    let mut emitted_said = 0usize;
+    let mut emitted_labels = 0usize;
+    let outcome = wait_for_task(
+        &mut c,
+        Duration::from_secs(a.seconds),
+        || start.elapsed(),
+        &mut |_ev, client| {
+            while emitted_results < client.results.len() {
+                let r = &client.results[emitted_results];
+                emitted_results += 1;
+                let detail = r
+                    .error
+                    .as_deref()
+                    .map(String::from)
+                    .or_else(|| {
+                        r.observed
+                            .as_ref()
+                            .and_then(|o| o.get("planned"))
+                            .and_then(|p| p.as_array())
+                            .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", "))
+                            .filter(|s| !s.is_empty())
+                            .map(|s| format!("planned: {s}"))
+                    })
+                    .unwrap_or_default();
+                output(format!("{} ok={} {}", r.cmd_id, r.ok, detail));
+            }
+            while emitted_said < client.said.len() {
+                output(format!("say: {}", client.said[emitted_said]));
+                emitted_said += 1;
+            }
+            while emitted_labels < client.labels.len() {
+                let lbl = client.labels[emitted_labels].trim();
+                emitted_labels += 1;
+                if !lbl.is_empty() {
+                    output(format!("status: {lbl}"));
+                }
+            }
+        },
+    );
     // Exit: let go of anything the agent still holds (the Drop does it too,
     // for error paths; this one reports what was released).
     let released = c.release_input();
-    for r in &c.results {
+    for r in &c.results[emitted_results..] {
         output(format!(
             "{} ok={} {}",
             r.cmd_id,
@@ -335,7 +374,7 @@ pub fn run_with_output(
             r.error.as_deref().unwrap_or_default()
         ));
     }
-    for s in &c.said {
+    for s in &c.said[emitted_said..] {
         output(format!("say: {s}"));
     }
     if c.stopped() {
@@ -383,6 +422,7 @@ fn wait_for_task<T: Transport>(
     c: &mut Client<T>,
     budget: Duration,
     mut elapsed: impl FnMut() -> Duration,
+    on_event: &mut impl FnMut(Option<&BrainEvent>, &Client<T>),
 ) -> Result<(), String> {
     let mut last_frame = Duration::ZERO;
     loop {
@@ -395,6 +435,7 @@ fn wait_for_task<T: Transport>(
             return Ok(());
         }
         let event = c.pump(remaining.min(Duration::from_millis(100)))?;
+        on_event(event.as_ref(), c);
         if c.stopped() {
             return Ok(()); // Esc twice while a batch ran
         }
@@ -756,7 +797,7 @@ mod tests {
             // loop waits out the whole budget and says "timed out".
             let budget = Duration::from_secs(30);
             let mut clock = [0, 0, 0, 0].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut |_, _| {});
             assert_eq!(outcome, Err(message.to_string()), "{client} {code}");
         }
     }
@@ -792,7 +833,7 @@ mod tests {
             // The first read reaches the one-second refresh boundary.
             let budget = Duration::from_secs(seconds);
             let mut clock = [0, 1, 1, 1].into_iter().map(Duration::from_secs);
-            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget));
+            let outcome = wait_for_task(&mut c, budget, || clock.next().unwrap_or(budget), &mut |_, _| {});
             assert_eq!(outcome, expected);
             assert_eq!(*h.grabs.borrow(), frames);
             assert_eq!(h.ax_reads.borrow().len(), frames as usize);

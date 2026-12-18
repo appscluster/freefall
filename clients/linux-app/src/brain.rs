@@ -149,6 +149,16 @@ impl BrainSupervisor {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
             if owner::listener(addr, Duration::from_millis(200)) == Listener::Freefall {
+                // Drain child stderr on a background thread so a long-running
+                // brain can never block on a full OS pipe buffer.
+                if let Some(mut stderr) = child.stderr.take() {
+                    let _ = std::thread::Builder::new()
+                        .name("freefall-brain-stderr".into())
+                        .spawn(move || {
+                            let mut sink = std::io::sink();
+                            let _ = std::io::copy(&mut stderr, &mut sink);
+                        });
+                }
                 return Ok(Self {
                     child: Some(child),
                     url,
