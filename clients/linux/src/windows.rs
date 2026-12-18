@@ -408,7 +408,11 @@ mod tests {
         ];
         let owned = owned(&list, &probe);
         // Unpainted: private_infos marks them off-screen, but layout_infos keeps geometry topmost-first.
-        assert!(private_infos(&owned, Some(owned[0].owner), |_| false).iter().all(|w| !w.on_screen));
+        assert!(
+            private_infos(&owned, Some(owned[0].owner), |_| false)
+                .iter()
+                .all(|w| !w.on_screen)
+        );
         let layout = layout_infos(&owned);
         assert_eq!(layout.len(), 2);
         assert_eq!(layout[0].rect, [2000.0, 100.0, 400.0, 300.0]);

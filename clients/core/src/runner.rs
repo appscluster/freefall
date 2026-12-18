@@ -827,8 +827,14 @@ mod tests {
                         ev::SESSION_CREATE => {
                             first_display = v["data"]["displays"][0]["id"].as_u64();
                             let created = serde_json::json!({"session": "s_1", "brain": "freefall/0.3"});
-                            ws.send(Message::text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)))
-                                .unwrap();
+                            ws.send(Message::text(encode(
+                                ev::SESSION_CREATED,
+                                Some("s_1"),
+                                0.0,
+                                1,
+                                &created,
+                            )))
+                            .unwrap();
                         }
                         ev::INPUT_TEXT_APPEND => {
                             let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
