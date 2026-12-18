@@ -322,6 +322,7 @@ pub struct X11Capture {
     /// Which redirected frames hold only their app's own pixels.
     paint: RefCell<PaintTracker>,
     private_ok: bool,
+    redactor: Option<pixels::Redactor>,
 }
 
 impl X11Capture {
@@ -349,7 +350,15 @@ impl X11Capture {
             redirected: RefCell::new(HashMap::new()),
             paint: RefCell::new(PaintTracker::default()),
             private_ok,
+            redactor: None,
         })
+    }
+
+    /// Attach a password-field redactor run on every captured canvas before
+    /// downscaling and JPEG encoding.
+    pub fn with_redactor(mut self, redactor: pixels::Redactor) -> Self {
+        self.redactor = Some(redactor);
+        self
     }
 
     fn owned(&self) -> Vec<Owned> {
@@ -515,13 +524,18 @@ impl X11Capture {
     /// The frame before scaling and JPEG, with the owner it reports.
     pub fn grab_canvas(&mut self, display: u32, plan: &CapturePlan) -> Result<(Canvas, Option<TargetBinding>), String> {
         let bounds = self.display_bounds(display).ok_or("unknown display")?;
-        match (plan.keep.is_some(), self.target) {
-            (false, _) => Ok((self.full(plan)?, None)),
+        let (mut canvas, owner) = match (plan.keep.is_some(), self.target) {
+            (false, _) => (self.full(plan)?, None),
             // Private mode: built only from the target's windows. Any failure
             // means no frame, never a fallback to the full screen.
-            (true, Some(t)) => Ok((self.private(t, plan, bounds)?, Some(t))),
-            (true, None) => Err("Private mode without a bound target".into()),
+            (true, Some(t)) => (self.private(t, plan, bounds)?, Some(t)),
+            (true, None) => return Err("Private mode without a bound target".into()),
+        };
+        if let Some(redactor) = self.redactor.as_mut() {
+            let rects = redactor(plan.region, [canvas.width, canvas.height])?;
+            canvas.mask_rects(&rects);
         }
+        Ok((canvas, owner))
     }
 }
 

@@ -124,14 +124,14 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Close the Linux-vs-macOS privacy gap by scanning password-role elements (`ROLE_PASSWORD_TEXT` / `"password text"`) via AT-SPI for their screen extents (`Component.GetExtents` only—never reading text values) and painting opaque black boxes over those coordinates in `clients/linux/src/pixels.rs` before JPEG encoding. Hold/refuse the frame if the focused element is a password field whose bounds cannot be read.
 
 **Acceptance criteria:**
-- [ ] `pixels::Canvas::fill_rect` masks every reported password-field rectangle in frame coordinates before JPEG encoding.
-- [ ] Focused password field bounds are checked before every frame (best-effort scan for non-focused password fields, matching `SECURITY.md` macOS semantics).
-- [ ] Unit tests verify pixel redaction on synthetic canvases and Xvfb E2E test verifies a GTK password entry is blacked out in the captured JPEG.
+- [x] `pixels::Canvas::fill_black` / `mask_rects` masks every reported password-field rectangle in frame coordinates before JPEG encoding.
+- [x] Focused password field bounds are checked before every frame (best-effort scan for non-focused password fields, matching `SECURITY.md` macOS semantics).
+- [x] Unit tests verify pixel redaction on synthetic canvases and Xvfb E2E test verifies a GTK password entry is blacked out in the captured frame.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
-- [ ] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
-- [ ] Manual check: Confirm `SECURITY.md` accurately reflects Linux password-field masking coverage and browser caveats
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [x] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
+- [x] Manual check: Confirm `SECURITY.md` accurately reflects Linux password-field masking coverage and browser caveats
 
 **Dependencies:** None
 

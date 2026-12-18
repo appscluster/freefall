@@ -63,6 +63,7 @@ fn is_dialog_name(role_name: &str) -> bool {
 /// AtspiStateType bits used here.
 pub mod state {
     pub const ENABLED: u32 = 8;
+    pub const FOCUSED: u32 = 12;
     pub const SENSITIVE: u32 = 24;
     pub const SHOWING: u32 = 25;
     pub const VISIBLE: u32 = 30;
@@ -362,6 +363,108 @@ pub fn read_tree(
         }
     }
     Ok((roots, w.listed))
+}
+
+/// Password-field extents found on the AT-SPI bus for visual redaction.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecureMask {
+    /// Showing password-field screen rectangles (`[x, y, w, h]`).
+    pub rects: Vec<[i32; 4]>,
+    /// True when a focused password field reported no usable bounds; callers
+    /// must fail closed and hold the frame.
+    pub focused_unbounded: bool,
+}
+
+struct SecureWalk<'a> {
+    src: &'a mut dyn Source,
+    target: Option<TargetBinding>,
+    probe: &'a dyn ProcessProbe,
+    buses: HashMap<String, bool>,
+    nodes: usize,
+    out: SecureMask,
+}
+
+impl SecureWalk<'_> {
+    fn visit(&mut self, obj: &ObjRef, depth: usize) {
+        if depth > MAX_DEPTH || self.nodes >= MAX_NODES {
+            return;
+        }
+        self.nodes += 1;
+        let Ok(info) = self.src.info(obj) else {
+            return;
+        };
+        if depth > 0 && !has_state(&info.states, state::SHOWING) {
+            return;
+        }
+        if info.secure() {
+            // Never call `src.text` or walk children of a password field.
+            match info.extents {
+                Some([x, y, w, h]) if w > 0 && h > 0 => self.out.rects.push([x, y, w, h]),
+                _ => {
+                    if has_state(&info.states, state::FOCUSED) {
+                        self.out.focused_unbounded = true;
+                    }
+                }
+            }
+            return;
+        }
+        for child in self.src.children(obj).unwrap_or_default() {
+            if let Some(t) = self.target
+                && child.bus != obj.bus
+            {
+                let allowed = *self.buses.entry(child.bus.clone()).or_insert_with(|| {
+                    self.src.pid(&child.bus) == Some(t.pid) && self.probe.start_time(t.pid) == Some(t.start_time)
+                });
+                if !allowed {
+                    continue;
+                }
+            }
+            self.visit(&child, depth + 1);
+        }
+    }
+}
+
+/// Collect showing password-field screen extents without reading any text.
+/// In Private mode (`Some(target)`), only `target`'s own AT-SPI connections
+/// are inspected.
+pub fn secure_field_rects(
+    src: &mut dyn Source,
+    target: Option<TargetBinding>,
+    probe: &dyn ProcessProbe,
+) -> Result<SecureMask, String> {
+    let apps = match target {
+        Some(t) => target_apps(src, t, probe)?,
+        None => src.apps()?,
+    };
+    let buses = apps.iter().map(|a| (a.bus.clone(), true)).collect();
+    let mut walk = SecureWalk {
+        src,
+        target,
+        probe,
+        buses,
+        nodes: 0,
+        out: SecureMask::default(),
+    };
+    for app in &apps {
+        walk.visit(app, 0);
+    }
+    Ok(walk.out)
+}
+
+/// Map showing password fields into frame pixels, failing closed if the
+/// focused password field has unreadable bounds.
+pub fn secure_frame_rects(
+    src: &mut dyn Source,
+    target: Option<TargetBinding>,
+    probe: &dyn ProcessProbe,
+    region: [f64; 4],
+    frame: [u32; 2],
+) -> Result<Vec<[i64; 4]>, String> {
+    let mask = secure_field_rects(src, target, probe)?;
+    if mask.focused_unbounded {
+        return Err("focused password field bounds unavailable; frame held".into());
+    }
+    Ok(mask.rects.into_iter().map(|r| to_frame(r, region, frame)).collect())
 }
 
 /// The listed object an element of the table refers to (same role, title,
@@ -856,5 +959,52 @@ pub mod tests {
             ..Default::default()
         };
         assert!(info.secure(), "the numeric role wins over a translated name");
+    }
+
+    #[test]
+    fn secure_field_rects_masks_passwords_without_reading_text_and_fails_closed_when_focused_unbounded() {
+        let mut bus = FakeBus::fixture();
+        // Add a password field to the other app as well so we verify Private-mode scoping.
+        bus.add(
+            obj(":1.9", "/other_pw"),
+            "password text",
+            ROLE_PASSWORD_TEXT,
+            "Other PW",
+            [50, 60, 120, 24],
+            vec![],
+            Some("other-secret"),
+        );
+        bus.nodes
+            .get_mut(&obj(":1.9", "/org/a11y/atspi/accessible/root"))
+            .unwrap()
+            .1
+            .push(obj(":1.9", "/other_pw"));
+
+        let target = TargetBinding { pid: 10, start_time: 7 };
+        let probe = Alive(HashMap::from([(10, 7), (20, 9)]));
+
+        // Private mode: sees only the target's password field, never touches text().
+        let priv_rects =
+            secure_frame_rects(&mut bus, Some(target), &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap();
+        assert_eq!(priv_rects.len(), 1);
+        assert!(bus.text_reads.is_empty(), "redactor must never call text()");
+        assert!(
+            bus.info_reads.iter().all(|o| o.bus != ":1.9"),
+            "Private redactor must not walk foreign apps"
+        );
+
+        // Full-screen mode: masks password fields across all apps, still zero text() calls.
+        let full_mask = secure_field_rects(&mut bus, None, &probe).unwrap();
+        assert_eq!(full_mask.rects.len(), 2);
+        assert!(!full_mask.focused_unbounded);
+        assert!(bus.text_reads.is_empty());
+
+        // Focused password field with unreadable extents -> fail closed.
+        let pw = bus.nodes.get_mut(&obj(":1.5", "/pw")).unwrap();
+        pw.0.extents = None;
+        pw.0.states = vec![(1 << state::SHOWING) | (1 << state::FOCUSED)];
+        let err =
+            secure_frame_rects(&mut bus, Some(target), &probe, [100.0, 100.0, 400.0, 300.0], [400, 300]).unwrap_err();
+        assert!(err.contains("focused password field"));
     }
 }

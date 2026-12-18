@@ -316,6 +316,7 @@ pub struct PortalCapture {
     frames: Box<dyn FrameSource>,
     /// Private mode: the app instance the user picked the window for.
     target: Option<TargetBinding>,
+    redactor: Option<pixels::Redactor>,
 }
 
 impl PortalCapture {
@@ -324,7 +325,13 @@ impl PortalCapture {
             session,
             frames,
             target,
+            redactor: None,
         }
+    }
+
+    pub fn with_redactor(mut self, redactor: pixels::Redactor) -> Self {
+        self.redactor = Some(redactor);
+        self
     }
 
     fn frame_size(&self) -> Option<[u32; 2]> {
@@ -385,6 +392,10 @@ impl Capture for PortalCapture {
         let r = pixels::to_canvas(region, [0.0, 0.0, bounds[2], bounds[3]], [f.width, f.height]);
         let mut canvas = Canvas::black(r[2].max(1) as u32, r[3].max(1) as u32);
         canvas.paste(&full.rgb, full.width, full.height, -r[0], -r[1], [0, 0, r[2], r[3]]);
+        if let Some(redactor) = self.redactor.as_mut() {
+            let rects = redactor(plan.region, [canvas.width, canvas.height])?;
+            canvas.mask_rects(&rects);
+        }
         let owner = match (plan.keep.is_some(), self.target) {
             (false, _) => None,
             // The compositor streams only the picked window.

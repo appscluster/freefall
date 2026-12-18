@@ -94,6 +94,11 @@ pub fn x11_stride(width: u32, bits_per_pixel: u8, scanline_pad: u8) -> usize {
     bits.div_ceil(pad) * pad / 8
 }
 
+/// Callback that returns screen-space rectangles (mapped into canvas pixels)
+/// to black out before downscaling and JPEG encoding (for example AT-SPI
+/// password fields). Returning `Err` holds the frame (fail closed).
+pub type Redactor = Box<dyn FnMut([f64; 4], [u32; 2]) -> Result<Vec<[i64; 4]>, String>>;
+
 /// An RGB image. Private-mode frames start black: only the target's pixels
 /// are pasted in, so nothing else can show.
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +135,32 @@ impl Canvas {
             self.rgb[d..d + n * 3].copy_from_slice(&src[s..s + n * 3]);
         }
         n * (y2 - y1) as usize
+    }
+
+    /// Paint `rect` (`[x, y, w, h]`, canvas pixels) opaque black (`[0, 0, 0]`).
+    /// Returns the number of pixels masked.
+    pub fn fill_black(&mut self, rect: [i64; 4]) -> usize {
+        if rect[2] <= 0 || rect[3] <= 0 {
+            return 0;
+        }
+        let x1 = rect[0].max(0);
+        let y1 = rect[1].max(0);
+        let x2 = (rect[0].saturating_add(rect[2])).min(self.width as i64);
+        let y2 = (rect[1].saturating_add(rect[3])).min(self.height as i64);
+        if x2 <= x1 || y2 <= y1 {
+            return 0;
+        }
+        let n = (x2 - x1) as usize;
+        for y in y1..y2 {
+            let d = ((y as usize) * self.width as usize + x1 as usize) * 3;
+            self.rgb[d..d + n * 3].fill(0);
+        }
+        n * (y2 - y1) as usize
+    }
+
+    /// Mask every rectangle in `rects` opaque black.
+    pub fn mask_rects(&mut self, rects: &[[i64; 4]]) -> usize {
+        rects.iter().map(|r| self.fill_black(*r)).sum()
     }
 
     /// Box-average down by an integer factor so the width is at most `max_w`.
@@ -307,5 +338,23 @@ mod tests {
             to_canvas([110.0, 120.0, 50.0, 40.0], [100.0, 100.0, 200.0, 100.0], [400, 200]),
             [20, 40, 100, 80]
         );
+    }
+
+    #[test]
+    fn fill_black_clips_and_zeros_only_masked_pixels() {
+        let mut c = Canvas {
+            width: 4,
+            height: 4,
+            rgb: vec![200u8; 4 * 4 * 3],
+        };
+        assert_eq!(c.mask_rects(&[[1, 1, 2, 2], [-2, -2, 1, 1], [3, 3, 5, 5]]), 5);
+        for y in 0..4usize {
+            for x in 0..4usize {
+                let p = (y * 4 + x) * 3;
+                let masked = (1..=2).contains(&x) && (1..=2).contains(&y) || (x == 3 && y == 3);
+                let expected = if masked { [0, 0, 0] } else { [200, 200, 200] };
+                assert_eq!(&c.rgb[p..p + 3], &expected, "pixel ({x},{y})");
+            }
+        }
     }
 }

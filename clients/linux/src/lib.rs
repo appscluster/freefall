@@ -275,7 +275,10 @@ mod linux {
                     })?),
                     _ => None,
                 };
-                let capture = x11::X11Capture::new(x, target)?;
+                let mut capture = x11::X11Capture::new(x, target)?;
+                if let Some(redactor) = make_redactor(target) {
+                    capture = capture.with_redactor(redactor);
+                }
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(x11::XTestInput::new(x11::X11::connect()?)?)
                 } else {
@@ -308,7 +311,10 @@ mod linux {
                 let mut session = portal_dbus::Portal::connect()?.start(target.is_some(), mode == Mode::Drive)?;
                 let frames = frame_source(session.fd.take().ok_or("no PipeWire remote")?, &session.stream)?;
                 let session = std::rc::Rc::new(session);
-                let capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                let mut capture = portal_dbus::PortalCapture::new(session.clone(), frames, target);
+                if let Some(redactor) = make_redactor(target) {
+                    capture = capture.with_redactor(redactor);
+                }
                 let input: Box<dyn Input> = if mode == Mode::Drive {
                     Box::new(portal_dbus::RemoteInput::new(session))
                 } else {
@@ -340,6 +346,16 @@ mod linux {
             Some(src) => Box::new(ax::AtspiAx::new(src, Box::new(ProcProbe))),
             None => Box::new(NoAccessibility),
         }
+    }
+
+    /// Best-effort AT-SPI password-field redactor: masks `ROLE_PASSWORD_TEXT`
+    /// extents before JPEG encoding without reading any text values.
+    fn make_redactor(target: Option<TargetBinding>) -> Option<pixels::Redactor> {
+        let mut src = atspi_dbus::DbusSource::connect_passive().ok()?;
+        let probe = ProcProbe;
+        Some(Box::new(move |region, frame| {
+            crate::atspi::secure_frame_rects(&mut src, target, &probe, region, frame)
+        }))
     }
 
     /// Full screen: no target, so no app's tree is ever read.

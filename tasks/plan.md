@@ -61,7 +61,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] `freefall doctor` prints accurate Linux/Ubuntu diagnostics with zero macOS Quartz errors
 
 ### Phase 2: Linux Security, Privacy & Interactive Safety
-- [ ] Task 5: Add AT-SPI-backed visual password-field blackout to Linux screen capture
+- [x] Task 5: Add AT-SPI-backed visual password-field blackout to Linux screen capture
 - [ ] Task 6: Add interactive confirmation callback seam to `clients/core` and terminal prompt in `freefall-linux`
 - [ ] Task 7: Unlock and E2E-test Linux Drive mode (X11 XTest & Wayland RemoteDesktop) with safety guards
 - [ ] Task 8: Harden manual `freefall serve` auth warnings and `runs/` directory permissions

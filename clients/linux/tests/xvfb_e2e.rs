@@ -148,6 +148,37 @@ fn xvfb_end_to_end() {
     let dump = serde_json::to_string(&table).unwrap();
     assert!(!dump.contains("hunter2"), "the password text leaked");
 
+    // 4b. Visual password blackout: the GTK password entry is painted black
+    //     in the captured Private canvas before JPEG encoding.
+    let mut redactor_bus = DbusSource::connect_passive().unwrap();
+    let pw_rects =
+        freefall_linux::atspi::secure_frame_rects(&mut redactor_bus, Some(target), &ProcProbe, plan.region, size)
+            .unwrap();
+    assert!(
+        !pw_rects.is_empty(),
+        "GTK fixture password entry must be found for visual redaction"
+    );
+    let mut redacted = X11Capture::new(X11::connect().unwrap(), Some(target))
+        .unwrap()
+        .with_redactor(Box::new(move |region, frame| {
+            freefall_linux::atspi::secure_frame_rects(&mut redactor_bus, Some(target), &ProcProbe, region, frame)
+        }));
+    wait_for("redacted target first paint", || {
+        redacted.windows().iter().any(|w| w.owner == target && w.on_screen)
+    });
+    let redacted_plan = plan_capture(&scope, bounds, &redacted.windows()).unwrap();
+    let (redacted_canvas, _) = redacted.grab_canvas(1, &redacted_plan).unwrap();
+    for [x, y, w, h] in pw_rects {
+        let cx = (x + w / 2).clamp(0, redacted_canvas.width as i64 - 1) as usize;
+        let cy = (y + h / 2).clamp(0, redacted_canvas.height as i64 - 1) as usize;
+        let idx = (cy * redacted_canvas.width as usize + cx) * 3;
+        assert_eq!(
+            &redacted_canvas.rgb[idx..idx + 3],
+            &[0, 0, 0],
+            "password field center ({cx},{cy}) must be blacked out"
+        );
+    }
+
     // 5. Background mode acts through AT-SPI without the pointer.
     let el = |t: &str| table.iter().find(|e| e.title.as_deref() == Some(t)).unwrap().clone();
     assert_eq!(ax.act(target, &el("Press me"), &AxAction::Press), Ok("ax-press"));

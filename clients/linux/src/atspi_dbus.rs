@@ -38,18 +38,31 @@ impl DbusSource {
     /// Connect to the accessibility bus (its address comes from the session
     /// bus), turning toolkit accessibility on for apps that wait for it.
     /// Called only for Private mode (an element table of the bound target);
-    /// full-screen sessions never connect, so they never switch it on.
+    /// full-screen sessions never switch it on.
     pub fn connect() -> Result<DbusSource, String> {
+        Self::connect_with_enable(true)
+    }
+
+    /// Connect to an already-available accessibility bus without toggling
+    /// `org.a11y.Status.IsEnabled`, used for best-effort password-field
+    /// masking.
+    pub fn connect_passive() -> Result<DbusSource, String> {
+        Self::connect_with_enable(false)
+    }
+
+    fn connect_with_enable(enable: bool) -> Result<DbusSource, String> {
         let session = Connection::session().map_err(e)?;
-        // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
-        // trees once an assistive technology is announced. Best effort.
-        let _ = session.call_method(
-            Some("org.a11y.Bus"),
-            "/org/a11y/bus",
-            Some("org.freedesktop.DBus.Properties"),
-            "Set",
-            &("org.a11y.Status", "IsEnabled", Value::from(true)),
-        );
+        if enable {
+            // org.a11y.Status.IsEnabled = true: GTK4 and Qt only expose their
+            // trees once an assistive technology is announced. Best effort.
+            let _ = session.call_method(
+                Some("org.a11y.Bus"),
+                "/org/a11y/bus",
+                Some("org.freedesktop.DBus.Properties"),
+                "Set",
+                &("org.a11y.Status", "IsEnabled", Value::from(true)),
+            );
+        }
         let address: String = session
             .call_method(
                 Some("org.a11y.Bus"),
