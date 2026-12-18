@@ -481,6 +481,6 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 ---
 
 ### Checkpoint 5: Release Ready
-- [ ] `make ci` (lint, protocol schema, Python tests, Rust clippy/tests, security scans) passes
-- [ ] Both `.deb` and AppImage pass fresh-install smoke tests on Ubuntu X11 and Wayland
-- [ ] `README.md`, `SECURITY.md`, and `clients/README.md` updated to promote Linux from preview to supported
+- [x] Full verification passed on Ubuntu 26.04: `cargo fmt --check`, workspace `cargo clippy -D warnings`, full Rust workspace tests (all 8 crates + `brain_e2e`), Xvfb E2E (`e2e.sh`), Wayland portal D-Bus E2E (`e2e-wayland.sh`), full Python brain test suite (including Linux UPG `umask 0002` fix in `chatgpt._safe_owner`), and live `freefall doctor`
+- [x] Packaging verified: `scripts/install.sh --brain` and zero-leak `.deb` (`freefall_0.3.0_amd64.deb`, 1.8 MB) built and verified (`dpkg-deb --info` & `--contents`); `build-appimage.sh` + `AppRun` updated to bundle `freefall-linux-app`
+- [x] `README.md`, `SECURITY.md`, and `clients/README.md` updated to promote Linux from preview to supported

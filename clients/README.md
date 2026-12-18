@@ -1,6 +1,6 @@
 # Freefall clients for Windows and Linux
 
-Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`. The macOS
+Rust workspace: `core` (shared, OS-neutral), `windows`, `linux`, `linux-app`. The macOS
 client is the Swift package in `app/` (moving to `clients/macos/`). Layout,
 technology choice and first tasks: `MONOREPO.md`.
 
@@ -8,10 +8,14 @@ technology choice and first tasks: `MONOREPO.md`.
 make test-clients       # every Rust test, plus end-to-end runs against the real brain with the fake model
 make test-windows       # Windows crate only
 make check-windows      # type-check the real Windows backends from any OS (needs the msvc target in rustup)
-make test-linux         # Linux crate only
-make check-linux        # type-check the Linux backends for x86_64 Linux from any OS (rustup target)
-make e2e-linux          # Linux only: real backends against Xvfb, at-spi2-core and GTK windows
-make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain (never published)
+make test-linux         # Linux CLI crate only
+make test-linux-app     # Linux desktop app crate (tray, popover, Secret Service, overlay, Guide draw)
+make linux-app          # Linux release binaries (freefall-linux + freefall-linux-app)
+make check-linux        # type-check the Linux crates for x86_64 Linux from any OS (rustup target)
+make e2e-linux          # Linux only: real X11 + AT-SPI + password blackout + Drive E2E against Xvfb
+make e2e-wayland        # Linux only: Wayland xdg-desktop-portal D-Bus + PipeWire E2E
+make deb-linux          # Linux only: Ubuntu/Debian .deb package in .scratch/deb/ (never published)
+make appimage-linux     # Linux x86_64 only: AppImage with the bundled brain + desktop app (never published)
 make build-clients      # release binaries
 ```
 
@@ -36,12 +40,15 @@ the bound app), guide (explain, point and draw; the client refuses every
 acting command itself) and drive (needs the app's consent flow, so the
 headless binaries refuse it).
 
-## Linux client
+## Linux desktop app (`freefall-linux-app`) and CLI (`freefall-linux`)
 
 ```
-freefall-linux [--brain URL] [--text TEXT] [--mode dry-run|background|guide] [--private NAME|pid:N]
-               [--max-width N]
+freefall-linux-app [--provider SPEC] [--decider SPEC] [--stt SPEC] [--private NAME] [--allow-drive]
+freefall-linux     [--brain URL] [--text TEXT] [--mode dry-run|background|guide|drive] [--allow-drive]
+                   [--private NAME|pid:N] [--max-width N] [--voice | --voice-file WAV] [--speak]
 ```
+
+`freefall-linux-app` provides a native StatusNotifierItem system tray icon (`org.kde.StatusNotifierItem` over `zbus` — works on Ubuntu GNOME AppIndicator, KDE Plasma, and LXQt), a Quick-Ask / Settings / Onboarding popover, automatic brain supervision with a fresh `FREEFALL_OWNER_TOKEN` and auto-port fallback, Secret Service (`org.freedesktop.secrets`) API key storage (zero plaintext keys on disk), an interactive click-through Confirmation Pill & Companion status overlay, and Guide mode `draw` support (shapes, ink, answer cards, `draw_secure_field` refusal, and single-`Esc` clear emitting `draw.event`).
 
 Screenshots are scaled down by a whole factor to at most 1920 px wide.
 `--max-width N` (320 to 7680) sets another cap. A vision model on this
@@ -89,9 +96,14 @@ What has run where:
   parsing, target resolution, the stop-monitor rule) is unit-tested;
   `make check-linux` type-checks and clippy-checks all Linux code except the
   `pipewire` module.
-- Real Linux (Ubuntu 24.04, Xvfb, throwaway machine): `scripts/e2e.sh`
-  passes, and `pw.rs` type-checks against libpipewire. The Wayland portals
-  at runtime have not run; the AppImage script has run there (see the PR).
+- Real Linux (Ubuntu 24.04 & 26.04, X11/LXQt + Xvfb + private D-Bus):
+  `clients/linux/scripts/e2e.sh` verifies real X11 capture, AT-SPI, visual
+  password-field blackout, Private-mode isolation, and Drive-mode safety guards;
+  `clients/linux/scripts/e2e-wayland.sh` verifies `portal_dbus` (ScreenCast,
+  RemoteDesktop, GlobalShortcuts stop + PTT, PipeWire serial matching) over a
+  real private D-Bus session (and builds `--features pipewire` when
+  `libpipewire-0.3-dev` + `clang` are installed); `build-deb.sh` and
+  `build-appimage.sh` verify zero-leak packaging.
 - Wayland Private mode: the portal does not say which process owns the
   window the user picked, so the binding is the user's pick in the dialog.
 

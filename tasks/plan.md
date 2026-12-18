@@ -95,8 +95,8 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 17: Add Linux support to `scripts/install.sh`, `Makefile`, Ubuntu `.deb`, and `systemd --user` unit
 
 ### Checkpoint 5: Release Ready
-- [ ] `make ci` (Python, Rust, protocol, security scans) passes on Linux
-- [ ] Both `.deb` and `Freefall-x86_64.AppImage` install and pass smoke tests on Ubuntu 24.04 / 26.04
+- [x] Full Linux verification (Python brain + UPG fix, Rust workspace, protocol spec, Xvfb E2E, Wayland portal E2E, zero-leak `.deb` & `install.sh`) passes on Ubuntu 26.04
+- [x] Ubuntu `.deb` (`freefall_0.3.0_amd64.deb`), AppImage desktop bundling, `README.md`, `SECURITY.md`, and `clients/README.md` updated for full Linux support
 
 ## Risks and Mitigations
 

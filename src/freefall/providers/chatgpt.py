@@ -194,17 +194,39 @@ def ownership_issue() -> str | None:
     return None
 
 
+def _is_private_user_group(uid: int, gid: int) -> bool:
+    """True when `gid` is this user's own Linux User Private Group (Debian/Ubuntu
+    umask 0002 creates ~/.local/bin as 0775 user:user). Fails closed unless the
+    group name matches this user and no other account shares the group."""
+    try:
+        import grp
+        import pwd
+
+        pw = pwd.getpwuid(uid)
+        gr = grp.getgrgid(gid)
+        if gid != pw.pw_gid or gr.gr_name != pw.pw_name:
+            return False
+        if any(member != pw.pw_name for member in gr.gr_mem):
+            return False
+        return all(entry.pw_uid == uid for entry in pwd.getpwall() if entry.pw_gid == gid)
+    except (ImportError, KeyError, OSError):
+        return False
+
+
 def _safe_owner(path: Path) -> bool:
-    """Owned by root or this user, not writable by others (or by a group that is not wheel/admin)."""
+    """Owned by root or this user, not writable by others (or by a shared group)."""
     if ownership_issue():
         return False
     try:
         st = path.stat()
     except OSError:
         return False
-    if st.st_uid not in (0, os.getuid()) or st.st_mode & 0o002:
+    uid = os.getuid()
+    if st.st_uid not in (0, uid) or st.st_mode & 0o002:
         return False
-    return not (st.st_mode & 0o020) or st.st_gid in _TRUSTED_GIDS
+    if not (st.st_mode & 0o020):
+        return True
+    return st.st_gid in _TRUSTED_GIDS or (st.st_uid == uid and _is_private_user_group(uid, st.st_gid))
 
 
 def trusted_executable(path: str | Path) -> str | None:

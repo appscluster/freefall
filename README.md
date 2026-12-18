@@ -11,7 +11,7 @@
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue" alt="License: MIT"></a>
   <img src="https://img.shields.io/badge/macOS-14%2B-black?logo=apple" alt="macOS 14 or later">
   <img src="https://img.shields.io/badge/Windows-preview-0078D4" alt="Windows preview">
-  <img src="https://img.shields.io/badge/Linux-preview-555555" alt="Linux preview">
+  <img src="https://img.shields.io/badge/Linux-Ubuntu%2024.04%2B-E95420?logo=ubuntu&logoColor=white" alt="Linux Ubuntu 24.04+">
 </p>
 
 <p align="center"><b>The #1 open-source alternative to OpenAI Skydive. Talk, it clicks.</b></p>
@@ -20,7 +20,7 @@
   <img src="assets/freefall-hook-talk-small.gif" alt="Freefall in motion: you say what you want, and the Freefall companion flies to the right spot on screen and does it." width="420">
 </p>
 
-Freefall is a voice and screen agent for Mac, Windows and Linux (Windows and Linux in preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
+Freefall is a voice and screen agent for Mac, Linux (Ubuntu 24.04+/X11/Wayland) and Windows (preview) that works with any model: OpenAI, Anthropic, Google Gemini, OpenRouter or a model running on your own machine. It streams your screen and your voice, starts acting while you are still talking, and hands quick judgments to a fast decision model so the big model only plans.
 
 ## Install
 
@@ -95,13 +95,21 @@ make doctor                                                  # source checkout o
 
 The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
 
-**Linux x86_64 preview.** The one-line installer puts the AppImage in `~/.local/bin/freefall`. Running it without arguments checks the connection and exits. For a downloaded AppImage, run `chmod +x Freefall-linux-x86_64.AppImage` and replace `freefall` below with `./Freefall-linux-x86_64.AppImage`.
+**Linux (Ubuntu 24.04+ / X11 & Wayland).** Build from source in one command (Python 3.11+ or `uv` plus Rust):
 
-To try the offline demo with a simulated screen, use two terminals. Start with no other Freefall brain running.
+```bash
+git clone https://github.com/walidboulanouar/freefall && cd freefall
+scripts/install.sh                                  # .venv brain + freefall-linux-app + freefall-linux
+clients/target/release/freefall-linux-app           # native tray, Quick-Ask popover, Guide draw overlay, managed brain
+```
 
-1. Run `freefall brain --provider fake:demo --decider local` in the first terminal. Wait for `brain listening` and check that it says `provider=fake:demo`.
-2. Run `freefall client --fake --mode dry-run --text hi` in the second. Look for `ok=true` and a dry-run message. The `--fake` flag simulates the desktop. The first command selects the offline model.
-3. Press Ctrl+C in the first terminal to stop the brain.
+Or package as a Debian/Ubuntu `.deb` (`make deb-linux`) or AppImage (`make appimage-linux`, then run `Freefall-x86_64.AppImage app` for the desktop UI or `Freefall-x86_64.AppImage client ...` for the CLI).
+
+To try the offline demo with a simulated screen using the CLI:
+
+1. Run `freefall serve --provider fake:demo --decider local` (or `Freefall-x86_64.AppImage brain --provider fake:demo --decider local`) in the first terminal.
+2. Run `clients/target/release/freefall-linux --fake --mode dry-run --text hi` in the second (or `clients/target/release/freefall-linux-app --provider fake:demo --decider local --fake --yes --ask "scroll down"` which starts and stops its own brain automatically).
+3. For voice/push-to-talk on Linux: `freefall-linux --voice --speak` (hold `Ctrl+Space` on X11 or the bound Wayland GlobalShortcuts PTT key; `Esc` cancels spoken reply; `Esc` twice stops everything).
 
 **Python CLI.** With the Python CLI installed, run `freefall run --provider fake:demo --decider local --text hi`. If the demo's usual click falls outside the screenshot, it uses the center instead.
 
