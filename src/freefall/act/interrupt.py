@@ -70,6 +70,13 @@ class UserInputMonitor:
                     self.killswitch.trigger(self.error)
                 self._ready.set()
             return
+        if sys.platform.startswith("linux"):
+            self.error = (
+                "Python input monitor is not used on Linux; use freefall-linux for "
+                "XInput2 / GlobalShortcuts Esc x2 monitoring"
+            )
+            self._ready.set()
+            return
         self._run_quartz()
 
     def _run_quartz(self) -> None:

@@ -1,0 +1,486 @@
+# Linux (Ubuntu) Support — Ordered Task Checklist
+
+Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run checkpoint verification before starting the next phase.
+
+---
+
+## Phase 1: Linux Core Bugs & CLI Parity
+
+### Task 1: Fix `local_platform()` and Python OS fallthroughs for Linux
+
+**Description:** Update `src/freefall/platforms.py` so `local_platform()` returns `"linux"` on Linux instead of falling through to `"macos"`, and audit every `sys.platform == "win32"` / `else:` branch across `src/freefall/` so Linux never imports macOS-only `Quartz`/`AppKit` modules or recommends macOS keyboard shortcuts by default.
+
+**Acceptance criteria:**
+- [x] `local_platform()` returns `"linux"` when `sys.platform.startswith("linux")`, `"windows"` on `"win32"`, and `"macos"` on `"darwin"`.
+- [x] `freefall run` on Linux prints a clear, actionable message directing users to `freefall-linux` (or uses `mss` for dry-run capture without crashing on `import Quartz`).
+- [x] Platform resolution unit tests cover `"darwin"`, `"win32"`, and `"linux"`.
+
+**Verification:**
+- [x] Tests pass: `.venv/bin/python -m pytest tests/test_platform.py tests/test_linux_platform.py tests/test_protocol_spec.py`
+- [x] Build succeeds: `.venv/bin/python -m freefall.cli --version`
+- [x] Manual check: `.venv/bin/python -c "from freefall.platforms import local_platform; assert local_platform() == 'linux'"`
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `src/freefall/platforms.py`
+- `src/freefall/capture/displays.py`
+- `src/freefall/capture/backends.py`
+- `src/freefall/act/backend.py`
+- `tests/test_platforms.py`
+
+**Estimated scope:** Medium (3-5 files)
+
+---
+
+### Task 2: Implement Linux-native diagnostics in `freefall doctor`
+
+**Description:** Replace the macOS Quartz/System Settings fallthrough in `freefall doctor` with Linux-native environment checks: display server (`X11` vs `Wayland` + `DISPLAY`/`WAYLAND_DISPLAY`), AT-SPI bus reachability (`at-spi2-core`), `libpipewire-0.3` presence, `freefall-linux` binary availability, port check command (`ss` / `lsof`), and Linux-accurate remediation text (no `"on this Mac"` or `x-apple.systempreferences` URIs).
+
+**Acceptance criteria:**
+- [ ] `freefall doctor` on Linux reports zero `No module named 'Quartz'` errors and zero macOS System Settings links.
+- [ ] Reports session type (`x11`/`wayland`), AT-SPI bus status, `libpipewire-0.3` availability, Ollama/local servers, and API key status accurately.
+- [ ] Offline unit tests verify Linux doctor output formatting and remediation tips on mocked X11 and Wayland environments.
+
+**Verification:**
+- [ ] Tests pass: `.venv/bin/python -m pytest tests/test_doctor*.py`
+- [ ] Build succeeds: `.venv/bin/python -m freefall.cli doctor` exits 0 with clean Linux output
+- [ ] Manual check: Inspect `freefall doctor` output on this Ubuntu X11 session
+
+**Dependencies:** Task 1
+
+**Files likely touched:**
+- `src/freefall/cli.py`
+- `src/freefall/linux_status.py` (new)
+- `tests/test_doctor_linux.py` (new)
+
+**Estimated scope:** Medium (3 files)
+
+---
+
+### Task 3: Fix Linux multi-monitor Private-mode display selection
+
+**Description:** Remove the Windows-only gate on `private_display(...)` in `clients/core/src/runner.rs` so Linux Private-mode sessions select the actual RandR monitor containing the bound target window instead of hardcoding `display = 1`.
+
+**Acceptance criteria:**
+- [ ] `runner.rs` resolves the Private-mode display from `backends.capture.displays()` and `backends.capture.windows()` on Linux (as on Windows), falling back cleanly when Wayland portals omit global window coordinates.
+- [ ] Unit tests verify multi-monitor Private-mode target resolution on secondary monitors in `clients/linux` and `clients/core`.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux`
+- [ ] Manual check: Verify `x11::X11::monitors()` primary-first ordering and coordinate mapping
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `clients/core/src/runner.rs`
+- `clients/linux/src/x11.rs`
+- `clients/linux/src/display.rs`
+
+**Estimated scope:** Small (2-3 files)
+
+---
+
+### Task 4: Implement `open` command backend for Linux apps, URLs, and folders
+
+**Description:** Add an `Opener` trait to `clients/core/src/backend.rs` and implement the Linux backend in `clients/linux/src/open.rs` so `open "Firefox"`, `open "Downloads"`, `open "https://..."`, and `open "mailto:..."` work on Ubuntu while preserving Freefall's Private-mode and URL-scheme safety rules (`http`, `https`, `mailto` only; Private mode allows only the bound app and refuses mail drafts).
+
+**Acceptance criteria:**
+- [ ] `.desktop` entry resolution checks standard XDG application dirs (`/usr/share/applications`, `~/.local/share/applications`) without executing arbitrary shell strings (`Command::new` argv only, no `sh -c`).
+- [ ] URLs validate strictly against `http`, `https`, and `mailto` schemes via `xdg-open` (refusing `file://`, `javascript:`, etc.).
+- [ ] Private mode refuses opening foreign apps or mailto drafts; Dry-run validates without launching.
+- [ ] Unit tests cover `.desktop` parsing, ambiguity refusal, URL scheme filtering, and Private-mode confinement.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [ ] Build succeeds: `cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-linux --all-targets -- -D warnings`
+- [ ] Manual check: Dry-run `open "https://example.com"` and `open "Files"` via `freefall-linux --fake`
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `clients/core/src/backend.rs`
+- `clients/core/src/session.rs`
+- `clients/linux/src/open.rs` (new)
+- `clients/linux/src/lib.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Checkpoint 1: Linux Core & CLI Parity
+- [ ] `make test-brain` passes
+- [ ] `make test-linux` and `make test-protocol` pass
+- [ ] `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh` passes
+- [ ] `freefall doctor` gives clean, accurate Linux/Ubuntu diagnostics
+
+---
+
+## Phase 2: Linux Security, Privacy & Interactive Safety
+
+### Task 5: Add AT-SPI-backed visual password-field blackout to Linux screen capture
+
+**Description:** Close the Linux-vs-macOS privacy gap by scanning password-role elements (`ROLE_PASSWORD_TEXT` / `"password text"`) via AT-SPI for their screen extents (`Component.GetExtents` only—never reading text values) and painting opaque black boxes over those coordinates in `clients/linux/src/pixels.rs` before JPEG encoding. Hold/refuse the frame if the focused element is a password field whose bounds cannot be read.
+
+**Acceptance criteria:**
+- [ ] `pixels::Canvas::fill_rect` masks every reported password-field rectangle in frame coordinates before JPEG encoding.
+- [ ] Focused password field bounds are checked before every frame (best-effort scan for non-focused password fields, matching `SECURITY.md` macOS semantics).
+- [ ] Unit tests verify pixel redaction on synthetic canvases and Xvfb E2E test verifies a GTK password entry is blacked out in the captured JPEG.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [ ] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
+- [ ] Manual check: Confirm `SECURITY.md` accurately reflects Linux password-field masking coverage and browser caveats
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `clients/linux/src/pixels.rs`
+- `clients/linux/src/atspi.rs`
+- `clients/linux/src/atspi_dbus.rs`
+- `clients/linux/src/x11.rs`
+- `clients/linux/fixtures/gtk_fixture.py`
+- `clients/linux/tests/xvfb_e2e.rs`
+
+**Estimated scope:** Medium (5 files)
+
+---
+
+### Task 6: Add interactive confirmation callback seam to `clients/core` and terminal prompt in `freefall-linux`
+
+**Description:** Replace the static `ConfirmPolicy::Deny | Approve` check in `clients/core/src/session.rs` with an optional interactive `ConfirmHandler` callback so TTY CLI runs (and later the desktop GUI) can prompt the user for `confirm.request` actions (sending, deleting, quitting, closing tabs) while preserving fail-closed auto-denial when non-interactive or timed out.
+
+**Acceptance criteria:**
+- [ ] `ConfirmPolicy` supports `Deny` (default for non-TTY/headless), `Approve` (tests only), and `Ask(ConfirmHandler)`.
+- [ ] `freefall-linux` in an interactive TTY displays the action summary, reason, and timeout, requiring explicit `y`/`yes` (defaulting to Deny on empty/EOF/timeout/Ctrl+C).
+- [ ] Non-TTY runs continue to auto-deny every `confirm.request`.
+- [ ] Unit tests verify approve, deny, timeout, and stop-during-confirm behavior.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux`
+- [ ] Manual check: Trigger a `confirm.request` against `fake_brain.py` and verify both `y` and `n` replies
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `clients/core/src/safety.rs`
+- `clients/core/src/session.rs`
+- `clients/core/src/runner.rs`
+- `clients/linux/src/lib.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 7: Unlock and E2E-test Linux Drive mode (X11 XTest & Wayland RemoteDesktop)
+
+**Description:** Add an explicit Drive-mode opt-in flag/consent flow (`--allow-drive` plus interactive consent confirmation) to `clients/core/src/runner.rs` and verify the existing Linux `XTestInput` (`x11.rs`) and `RemoteInput` (`portal_dbus.rs`) backends end-to-end: modifier-held guard, held-key release on double-`Esc`/user takeover/drop, and Private-mode on-target bounds enforcement.
+
+**Acceptance criteria:**
+- [ ] `--mode drive` remains refused unless explicitly opted in with consent AND a verified stop monitor is active.
+- [ ] Xvfb E2E test verifies real XTest click/type into `gtk_fixture.py`, takeover stop on synthetic user input, and held-key release on double-`Esc` and exit.
+- [ ] `x11::XTestInput` and `portal_dbus::RemoteInput` refuse clicks outside target window bounds in Private Drive mode.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [ ] E2E passes: `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh`
+- [ ] Manual check: Test `--mode drive` with `--private` on a throwaway window on X11 and verify double-`Esc` stops immediately
+
+**Dependencies:** Task 5, Task 6
+
+**Files likely touched:**
+- `clients/core/src/runner.rs`
+- `clients/linux/src/x11.rs`
+- `clients/linux/src/portal_dbus.rs`
+- `clients/linux/tests/xvfb_e2e.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 8: Harden manual `freefall serve` auth and `runs/` permissions
+
+**Description:** Address the two local-host security risks identified during audit: warn clearly (and support `--require-owner-token` / automatic token file option) when `freefall serve` is launched manually without `FREEFALL_OWNER_TOKEN`, and verify/tighten permissions on an existing `runs/` directory when `Telemetry` opens a log file.
+
+**Acceptance criteria:**
+- [ ] `freefall serve` prints a clear warning on stderr if started without `FREEFALL_OWNER_TOKEN`, explaining that any local user/process can connect to loopback port 8765.
+- [ ] `Telemetry` checks existing `runs/` directory permissions on POSIX and warns or tightens group/other-readable modes (`0o700`) safely (matching `server/__init__.py` `socket_path` logic).
+- [ ] Unit tests cover permission tightening and owner-token warning behavior.
+
+**Verification:**
+- [ ] Tests pass: `.venv/bin/python -m pytest tests/test_server.py tests/test_telemetry*.py`
+- [ ] Manual check: Run `freefall serve` without `FREEFALL_OWNER_TOKEN` and verify the warning appears
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `src/freefall/cli.py`
+- `src/freefall/telemetry.py`
+- `tests/test_server.py`
+
+**Estimated scope:** Small (2-3 files)
+
+---
+
+### Checkpoint 2: Security & Safety Hardening
+- [ ] Xvfb E2E proves password blackout + Drive mode safety + double-`Esc` key release
+- [ ] Interactive confirmation works in TTY and fails closed in non-TTY
+- [ ] `make test-brain` and `make test-clients` pass
+
+---
+
+## Phase 3: Voice, Push-to-Talk & Audio Streaming
+
+### Task 9: Add `audio_in`/`voice_out` binary frames and Live events to `clients/core`
+
+**Description:** Extend `clients/core/src/session.rs` and `clients/core/src/media.rs` to send `audio_in` PCM16 24 kHz mono binary frames (kind `2`), `input.audio.end`, `live.start`/`live.stop`, and receive `voice_out` binary frames (kind `3`) plus `live.state`/`live.transcript`/`live.activity` envelopes, validated against `protocol/freefall-protocol.v1.json`.
+
+**Acceptance criteria:**
+- [ ] `Client` exposes `send_audio_chunk(&[i16])`, `end_audio()`, `start_live()`, `stop_live()`, and a `voice_out` callback.
+- [ ] `session.create` advertises `voice.out` and `live` capabilities only when audio backends are enabled.
+- [ ] Protocol spec tests (`make test-protocol`) and `clients/core` unit tests pass.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-protocol`
+- [ ] Protocol check: `make test-protocol`
+
+**Dependencies:** None
+
+**Files likely touched:**
+- `clients/core/src/media.rs`
+- `clients/core/src/session.rs`
+- `clients/core/src/backend.rs`
+- `clients/core/src/fakes.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 10: Implement Linux microphone capture and audio playback backend
+
+**Description:** Implement a Linux audio capture & playback module in `clients/linux/src/audio.rs` (resampling input to 24 kHz mono PCM16 for `audio_in`, playing 24 kHz mono PCM16 `voice_out`, and stopping playback immediately on interrupt/`Esc`). Gate behind an optional Cargo feature (`audio`) with pinned crate dependencies so minimal builds stay lean and offline tests use fakes.
+
+**Acceptance criteria:**
+- [ ] Captures from default PipeWire/PulseAudio input device and emits 24 kHz mono PCM16 chunks only while PTT or Live mode is active.
+- [ ] Plays `voice_out` PCM16 streams cleanly and aborts playback within <100 ms on `stop()`.
+- [ ] Reports clear error messages when no microphone or audio daemon is available.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [ ] Build succeeds: `cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features audio`
+- [ ] Manual check: Record a 3-second test utterance and confirm PCM16 stream reaches the brain
+
+**Dependencies:** Task 9
+
+**Files likely touched:**
+- `clients/Cargo.toml`
+- `clients/linux/Cargo.toml`
+- `clients/linux/src/audio.rs` (new)
+- `clients/linux/src/lib.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 11: Add Linux push-to-talk hotkey listener and local STT end-to-end wiring
+
+**Description:** Extend the Linux input monitor (`x11.rs` XInput2 and `portal_dbus.rs` `GlobalShortcuts`) with a configurable push-to-talk shortcut (default `Ctrl+Space` or `Super+Space` to avoid desktop layout conflicts), wire `freefall-linux --voice` to stream PTT audio to the brain, and verify offline transcription on Ubuntu with `parakeet:v3` (ONNX) and `whisper-local`.
+
+**Acceptance criteria:**
+- [ ] Holding the PTT shortcut opens the mic, streams `audio_in`, and sends `input.audio.end` on release; releasing stops capture immediately.
+- [ ] Pressing `Esc` or the PTT shortcut cancels any active spoken reply.
+- [ ] Works offline with `freefall serve --stt parakeet:v3` or `--stt whisper-local` on Ubuntu X11.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [ ] Manual check: Hold PTT on Ubuntu, say `"scroll down"`, and confirm instant dry-run execution with zero cloud calls
+
+**Dependencies:** Task 10
+
+**Files likely touched:**
+- `clients/linux/src/monitor.rs`
+- `clients/linux/src/x11.rs`
+- `clients/linux/src/portal_dbus.rs`
+- `clients/linux/src/lib.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Checkpoint 3: Voice & Push-to-Talk
+- [ ] Offline PTT (`whisper-local` or `parakeet:v3`) executes instant commands and planner tasks on Ubuntu
+- [ ] Spoken reply playback cancels cleanly on `Esc` or new PTT press
+- [ ] `make test-clients` and `make test-protocol` pass
+
+---
+
+## Phase 4: Native Linux Desktop App & Overlay
+
+### Task 12: Create `clients/linux-app` tray indicator, quick-ask popover, and brain supervisor
+
+**Description:** Add a new Rust workspace crate `clients/linux-app` providing a native Ubuntu desktop app: a `StatusNotifierItem` (AppIndicator) system tray icon showing live sharing state (`"Screen → <Provider>"` / `"Idle"`), a popover window with a quick-ask text field, Dry-run/Background/Drive/Guide mode selector, active task status + Stop button, and automatic brain process management (`FREEFALL_OWNER_TOKEN`, auto-port fallback when 8765 is busy, clean shutdown).
+
+**Acceptance criteria:**
+- [ ] Tray icon renders in Ubuntu GNOME (AppIndicator), KDE Plasma, and LXQt panels and shows current sharing/provider status.
+- [ ] Popover submits text tasks, switches modes while idle, displays running task steps, and stops tasks cleanly.
+- [ ] Automatically starts and owns the local brain subprocess with a fresh 32-byte `FREEFALL_OWNER_TOKEN` and terminates it cleanly on quit.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
+- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux-app`
+- [ ] Manual check: Launch `freefall-linux-app` on Ubuntu LXQt/GNOME, submit a dry-run prompt from the popover, and verify brain cleanup on quit
+
+**Dependencies:** Task 6, Task 9
+
+**Files likely touched:**
+- `clients/Cargo.toml`
+- `clients/linux-app/Cargo.toml` (new)
+- `clients/linux-app/src/main.rs` (new)
+- `clients/linux-app/src/tray.rs` (new)
+- `clients/linux-app/src/brain.rs` (new)
+
+**Estimated scope:** Medium (5 files)
+
+---
+
+### Task 13: Add Onboarding, Settings UI, and Secret Service (`org.freedesktop.secrets`) key storage
+
+**Description:** Build the first-run onboarding flow ("See it work first" safe dry run, model/local Ollama/Demo picker, explicit privacy disclosure consent, and Linux prerequisite checks) and Settings panel (Models, Voice/PTT shortcut, Privacy whole-screen vs Private mode, Safety confirmations & Drive opt-in). Store API keys securely in the user's desktop keyring via D-Bus `org.freedesktop.secrets` (`zbus`) and pass them only via child brain env vars.
+
+**Acceptance criteria:**
+- [ ] API keys are saved/read via `org.freedesktop.secrets` (GNOME Keyring / KWallet / Secret Service) and never written to config files or logs.
+- [ ] Changing model or saving a key restarts the managed brain cleanly.
+- [ ] Explicit disclosure screen must be accepted before any real screen frame is ever captured.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
+- [ ] Manual check: Save a dummy key in Settings, verify it is stored in Secret Service (not in `~/.config/freefall/`), and verify brain restarts with it
+
+**Dependencies:** Task 12
+
+**Files likely touched:**
+- `clients/linux-app/src/secrets.rs` (new)
+- `clients/linux-app/src/onboarding.rs` (new)
+- `clients/linux-app/src/settings.rs` (new)
+- `clients/linux-app/src/config_ui.rs` (new)
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 14: Build interactive confirmation pill and floating companion status overlay
+
+**Description:** Implement a click-through transparent overlay window (X11 override-redirect + input shape; Wayland `zwlr-layer-shell-v1` with compositor-safe fallback) displaying the Freefall companion states (Idle, Listening, Thinking, Working, Paused, Error, Done) and an interactive Confirmation Pill (`confirm.request`) with countdown timer, Cancel, and Now buttons.
+
+**Acceptance criteria:**
+- [ ] Confirmation pill appears above active windows, never steals focus preemptively before user interaction, cannot self-approve from pre-existing keystrokes, and auto-denies on timeout or `Esc`.
+- [ ] Companion reflects live session state transitions (`Listening`, `Thinking`, `Working`, `Paused`, `Error`, `Done`) and never intercepts pointer clicks when non-interactive.
+- [ ] Unit tests cover confirmation pill state machine and timeout auto-denial.
+
+**Verification:**
+- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
+- [ ] Manual check: Verify companion transitions and confirmation pill on X11 LXQt desktop
+
+**Dependencies:** Task 6, Task 12
+
+**Files likely touched:**
+- `clients/linux-app/src/overlay.rs` (new)
+- `clients/linux-app/src/confirm_ui.rs` (new)
+- `clients/linux-app/src/companion.rs` (new)
+
+**Estimated scope:** Medium (3-4 files)
+
+---
+
+### Task 15: Implement `draw` capability for Guide mode annotations and answer cards
+
+**Description:** Implement the `x-draw` specification from `protocol/freefall-protocol.v1.json` in `clients/core` and `clients/linux-app`: render boxes/highlights, circles, ellipses, arrows, strokes, numbered steps, labels, ink pen/marker, and markdown answer cards on the Linux overlay; advertise `draw` capability; clear all drawings on single `Esc` (emitting `draw.event` cleared); refuse drawing over password fields (`draw_secure_field`); enforce drawing limits (`24` total / `8` kept).
+
+**Acceptance criteria:**
+- [ ] `clients/linux-app` advertises `draw` capability and passes `make test-protocol` with `x-todo.linux` updated in `protocol/freefall-protocol.v1.json`.
+- [ ] Single `Esc` clears drawings and sends `draw.event`; double `Esc` still stops everything.
+- [ ] Drawings over AT-SPI `ROLE_PASSWORD_TEXT` bounds are refused with `draw_secure_field`.
+- [ ] Guide mode refuses every input-posting command regardless of what the brain sends.
+
+**Verification:**
+- [ ] Tests pass: `make test-protocol && cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux-app`
+- [ ] Manual check: Run Guide mode (`"how do I...?"`) and verify circle/arrow/answer card rendering and single-`Esc` dismissal
+
+**Dependencies:** Task 5, Task 14
+
+**Files likely touched:**
+- `protocol/freefall-protocol.v1.json`
+- `clients/core/src/session.rs`
+- `clients/linux-app/src/draw.rs` (new)
+- `clients/linux-app/src/overlay.rs`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Checkpoint 4: Full Desktop App Parity
+- [ ] Full desktop loop (tray -> ask/PTT -> confirm -> Background/Drive/Guide -> overlay/draw -> stop) works on Ubuntu
+- [ ] `make test-protocol` and `make test-clients` pass
+- [ ] Zero plaintext API keys on disk
+
+---
+
+## Phase 5: Wayland Runtime Verification & Ubuntu Packaging
+
+### Task 16: Add headless Wayland + PipeWire portal E2E test harness
+
+**Description:** Add a Linux Wayland E2E test script (`clients/linux/scripts/e2e-wayland.sh`) using a headless Wayland compositor (e.g., `sway`/`weston` headless backend) + `pipewire` + `xdg-desktop-portal` to exercise `portal_dbus.rs` and `pw.rs` at runtime in CI, and fix any Ubuntu GNOME/KDE/Wayland compatibility bugs uncovered.
+
+**Acceptance criteria:**
+- [ ] `clients/linux` compiles and runs with `--features pipewire` in Linux CI.
+- [ ] Runtime test verifies PipeWire frame negotiation (SHM and linear DMA-BUF handling), first-frame timeout handling, and portal serial matching.
+- [ ] Documented test matrix covers Ubuntu 24.04 & 26.04 (X11 + Wayland).
+
+**Verification:**
+- [ ] Build succeeds: `cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire`
+- [ ] E2E passes: `clients/linux/scripts/e2e-wayland.sh`
+
+**Dependencies:** Task 7, Task 10
+
+**Files likely touched:**
+- `clients/linux/scripts/e2e-wayland.sh` (new)
+- `clients/linux/src/pw.rs`
+- `clients/linux/src/portal_dbus.rs`
+- `.github/workflows/ci.yml`
+
+**Estimated scope:** Medium (4 files)
+
+---
+
+### Task 17: Add Linux support to `scripts/install.sh`, `Makefile`, Ubuntu `.deb`, and `systemd --user`
+
+**Description:** Remove the macOS-only guard from `scripts/install.sh` (supporting Linux source builds cleanly), add Linux targets (`make linux-app`, `make deb-linux`) to `Makefile`, update `build-appimage.sh` to bundle `freefall-linux-app` + `freefall-linux`, and add an Ubuntu `.deb` packaging script with proper dependencies (`libpipewire-0.3-0t64 | libpipewire-0.3-0`, `at-spi2-core`), desktop entry, icon, and optional `freefall-brain.service` (`systemd --user`).
+
+**Acceptance criteria:**
+- [ ] `scripts/install.sh` works on Ubuntu without failing `"Freefall runs on macOS only."`.
+- [ ] `clients/linux/packaging/build-deb.sh` produces a clean, lintian-checked `.deb` installing `freefall`, `freefall-linux`, `freefall-linux-app`, `.desktop` file, and optional `systemd --user` unit.
+- [ ] `build-appimage.sh` passes its leak check (no `$HOME` or `$ROOT` paths embedded) and boots the desktop app cleanly.
+
+**Verification:**
+- [ ] Build succeeds: `clients/linux/packaging/build-deb.sh` and `clients/linux/packaging/build-appimage.sh`
+- [ ] Manual check: Install `.deb` in a clean Ubuntu 24.04/26.04 container or VM and verify `freefall doctor` + desktop launch
+
+**Dependencies:** Task 12
+
+**Files likely touched:**
+- `scripts/install.sh`
+- `Makefile`
+- `clients/linux/packaging/build-appimage.sh`
+- `clients/linux/packaging/build-deb.sh` (new)
+- `clients/linux/packaging/freefall-brain.service` (new)
+
+**Estimated scope:** Medium (5 files)
+
+---
+
+### Checkpoint 5: Release Ready
+- [ ] `make ci` (lint, protocol schema, Python tests, Rust clippy/tests, security scans) passes
+- [ ] Both `.deb` and AppImage pass fresh-install smoke tests on Ubuntu X11 and Wayland
+- [ ] `README.md`, `SECURITY.md`, and `clients/README.md` updated to promote Linux from preview to supported

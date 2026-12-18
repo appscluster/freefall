@@ -12,6 +12,11 @@ def live_backend():
         from .windows import WindowsBackend
 
         return WindowsBackend()
+    if sys.platform.startswith("linux"):
+        raise RuntimeError(
+            "live input injection on Linux uses the freefall-linux client (not Python Quartz); "
+            "start `freefall serve` and connect with `freefall-linux`"
+        )
     from .quartz import QuartzBackend
 
     return QuartzBackend()

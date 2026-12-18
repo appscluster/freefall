@@ -1,4 +1,4 @@
-"""Display enumeration and cursor position: Quartz on macOS, Win32 on Windows."""
+"""Display enumeration and cursor position: Quartz on macOS, Win32 on Windows, mss on Linux."""
 
 from __future__ import annotations
 
@@ -47,11 +47,44 @@ def _cursor_position_quartz() -> tuple[float, float]:
     return float(p.x), float(p.y)
 
 
+def _list_displays_linux() -> list[DisplayGeometry]:
+    import mss
+
+    try:
+        with mss.mss() as sct:
+            monitors = list(sct.monitors[1:]) if len(sct.monitors) > 1 else list(sct.monitors)
+    except Exception as exc:
+        raise RuntimeError(
+            f"no X11 display available for Python capture ({exc}); use freefall-linux for Wayland"
+        ) from None
+    out = [
+        DisplayGeometry(
+            display_id=i,
+            x=float(m["left"]),
+            y=float(m["top"]),
+            width_pt=float(m["width"]),
+            height_pt=float(m["height"]),
+            scale=1.0,
+            is_main=(i == 1),
+        )
+        for i, m in enumerate(monitors, start=1)
+        if m.get("width", 0) > 0 and m.get("height", 0) > 0
+    ]
+    out.sort(key=lambda d: (not d.is_main, d.x, d.y))
+    return out
+
+
+def _cursor_position_linux() -> tuple[float, float]:
+    return 0.0, 0.0
+
+
 def list_displays() -> list[DisplayGeometry]:
     if sys.platform == "win32":
         from .displays_win import list_displays as _win_list
 
         return _win_list()
+    if sys.platform.startswith("linux"):
+        return _list_displays_linux()
     return _list_displays_quartz()
 
 
@@ -60,6 +93,8 @@ def cursor_position() -> tuple[float, float]:
         from .displays_win import cursor_position as _win_cursor
 
         return _win_cursor()
+    if sys.platform.startswith("linux"):
+        return _cursor_position_linux()
     return _cursor_position_quartz()
 
 
