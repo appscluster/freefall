@@ -28,6 +28,7 @@
 //! mapping, portal parsing) are pure and tested on any OS.
 
 pub mod atspi;
+pub mod audio;
 pub mod ax;
 pub mod display;
 pub mod input;

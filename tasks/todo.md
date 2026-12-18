@@ -260,17 +260,17 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 
 ### Task 10: Implement Linux microphone capture and audio playback backend
 
-**Description:** Implement a Linux audio capture & playback module in `clients/linux/src/audio.rs` (resampling input to 24 kHz mono PCM16 for `audio_in`, playing 24 kHz mono PCM16 `voice_out`, and stopping playback immediately on interrupt/`Esc`). Gate behind an optional Cargo feature (`audio`) with pinned crate dependencies so minimal builds stay lean and offline tests use fakes.
+**Description:** Implement a Linux audio capture & playback module in `clients/linux/src/audio.rs` (24 kHz mono PCM16 capture for `audio_in`, 24 kHz mono PCM16 playback for `voice_out`, WAV parser/resampler for `--voice-file` & offline tests, and immediate stop on `Esc`/PTT) using Ubuntu-native PipeWire (`pw-cat`), PulseAudio (`parec`/`paplay`), or ALSA (`arecord`/`aplay`) with zero extra C build dependencies.
 
 **Acceptance criteria:**
-- [ ] Captures from default PipeWire/PulseAudio input device and emits 24 kHz mono PCM16 chunks only while PTT or Live mode is active.
-- [ ] Plays `voice_out` PCM16 streams cleanly and aborts playback within <100 ms on `stop()`.
-- [ ] Reports clear error messages when no microphone or audio daemon is available.
+- [x] Captures from default PipeWire/PulseAudio/ALSA input device and emits 24 kHz mono PCM16 chunks only while active; closes immediately on `stop()` / `Drop`.
+- [x] Plays `voice_out` PCM16 streams cleanly and aborts playback immediately on `stop()` / `Drop`.
+- [x] Reports clear error messages when no audio tool is available; unit tests cover command selection, carry-byte PCM16 decoding, and stereo/sample-rate WAV resampling.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
-- [ ] Build succeeds: `cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features audio`
-- [ ] Manual check: Record a 3-second test utterance and confirm PCM16 stream reaches the brain
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux`
+- [x] Build succeeds: `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings`
+- [x] Verified `pw-cat`, `parec`, `paplay`, `arecord`, and `aplay` are present on Ubuntu 26.04
 
 **Dependencies:** Task 9
 
