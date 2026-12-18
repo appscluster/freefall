@@ -210,10 +210,21 @@ fn run_real_with_cancel(
         .map_err(|why| freefall_linux::with_cause(why, real.monitor_error))?;
     let started = Instant::now();
     let fired = Arc::new(AtomicBool::new(false));
+    let non_acting = matches!(a.mode, Mode::DryRun | Mode::Guide);
     let hooks = RunHooks {
         target: real.target.unwrap_or(FAKE_TARGET),
         user_events: Box::new(move || {
             let mut events = monitor.drain();
+            if non_acting {
+                // Dry-run and Guide never touch the user's mouse or keyboard, so
+                // casual mouse movement must not abort them; Esc twice always stops.
+                events.retain(|e| {
+                    matches!(
+                        e.kind,
+                        freefall_client_core::safety::UserEventKind::KeyDown { escape: true }
+                    )
+                });
+            }
             if cancel.load(Ordering::SeqCst) && !fired.swap(true, Ordering::SeqCst) {
                 events.extend(freefall_linux::monitor::stop_events(started.elapsed().as_secs_f64()));
             }
@@ -513,8 +524,17 @@ fn spawn_voice_worker(req: VoiceRequest) -> ActiveRun {
             let started = Instant::now();
             let fired = Arc::new(AtomicBool::new(false));
             let cancel_poll = cancel_worker.clone();
+            let non_acting = matches!(req.mode, Mode::DryRun | Mode::Guide);
             client.set_user_monitor(Box::new(move || {
                 let mut evs = monitor.as_mut().map(|m| m.drain()).unwrap_or_default();
+                if non_acting {
+                    evs.retain(|e| {
+                        matches!(
+                            e.kind,
+                            freefall_client_core::safety::UserEventKind::KeyDown { escape: true }
+                        )
+                    });
+                }
                 if cancel_poll.load(Ordering::SeqCst) && !fired.swap(true, Ordering::SeqCst) {
                     evs.extend(freefall_linux::monitor::stop_events(started.elapsed().as_secs_f64()));
                 }
@@ -564,6 +584,8 @@ fn spawn_voice_worker(req: VoiceRequest) -> ActiveRun {
             let mut emitted_results = 0usize;
             let mut emitted_said = 0usize;
             let mut emitted_labels = 0usize;
+            let mut heard_printed = false;
+            let mut user_interrupted = false;
             while Instant::now() < deadline {
                 client.poll_user()?;
                 if client.stopped() {
@@ -577,7 +599,20 @@ fn spawn_voice_worker(req: VoiceRequest) -> ActiveRun {
                     let r = &client.results[emitted_results];
                     emitted_results += 1;
                     let detail = r.error.as_deref().unwrap_or_default();
-                    let _ = tx.send(WorkerEvent::Line(format!("{} ok={} {detail}", r.cmd_id, r.ok)));
+                    if detail.contains("interrupted by the user") {
+                        user_interrupted = true;
+                        let _ = tx.send(WorkerEvent::Line(
+                            "Paused: you moved the mouse or pressed a key.".into(),
+                        ));
+                    } else if detail.is_empty() {
+                        let _ = tx.send(WorkerEvent::Line(format!(
+                            "Step {} ({})",
+                            emitted_results,
+                            if r.ok { "ok" } else { "failed" }
+                        )));
+                    } else {
+                        let _ = tx.send(WorkerEvent::Line(format!("Step {}: {detail}", emitted_results)));
+                    }
                 }
                 while emitted_said < client.said.len() {
                     let _ = tx.send(WorkerEvent::Line(format!("say: {}", client.said[emitted_said])));
@@ -591,8 +626,21 @@ fn spawn_voice_worker(req: VoiceRequest) -> ActiveRun {
                     }
                 }
                 match ev {
-                    Some(BrainEvent::TaskUpdated(t)) if t.state == "done" => return Ok(()),
-                    Some(BrainEvent::TaskUpdated(t)) if t.state == "stopped" => return Err("task stopped".into()),
+                    Some(BrainEvent::TaskUpdated(t)) => {
+                        if !heard_printed && !t.title.trim().is_empty() {
+                            heard_printed = true;
+                            let _ = tx.send(WorkerEvent::Line(format!("Heard: \"{}\"", t.title.trim())));
+                        }
+                        if t.state == "done" {
+                            return Ok(());
+                        }
+                        if t.state == "stopped" {
+                            if user_interrupted {
+                                return Err("Paused — you moved your mouse or pressed a key (takeover).".into());
+                            }
+                            return Err("Task stopped.".into());
+                        }
+                    }
                     Some(BrainEvent::Error(e)) => return Err(e.message),
                     _ => {}
                 }
