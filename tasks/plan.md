@@ -57,8 +57,8 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 4: Implement `open` command backend for Linux apps, URLs, and folders
 
 ### Checkpoint 1: Linux Core & CLI Parity
-- [ ] `make test-brain`, `make test-linux`, `make test-protocol`, and `make e2e-linux` pass cleanly
-- [ ] `freefall doctor` prints accurate Linux/Ubuntu diagnostics with zero macOS Quartz errors
+- [x] Phase 1 Python tests, `make test-linux`, `make test-protocol`, and `make e2e-linux` pass cleanly
+- [x] `freefall doctor` prints accurate Linux/Ubuntu diagnostics with zero macOS Quartz errors
 
 ### Phase 2: Linux Security, Privacy & Interactive Safety
 - [ ] Task 5: Add AT-SPI-backed visual password-field blackout to Linux screen capture

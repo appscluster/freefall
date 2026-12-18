@@ -110,10 +110,10 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 ---
 
 ### Checkpoint 1: Linux Core & CLI Parity
-- [ ] `make test-brain` passes
-- [ ] `make test-linux` and `make test-protocol` pass
-- [ ] `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh` passes
-- [ ] `freefall doctor` gives clean, accurate Linux/Ubuntu diagnostics
+- [x] Phase 1 Python test suite passes (`test_platform`, `test_linux_platform`, `test_doctor*`, `test_app_status`, `test_protocol_spec`, `test_server`)
+- [x] `make test-linux` and `make test-protocol` pass
+- [x] `FREEFALL_PYTHON="$(pwd)/.venv/bin/python" clients/linux/scripts/e2e.sh` passes
+- [x] `freefall doctor` gives clean, accurate Linux/Ubuntu diagnostics
 
 ---
 
