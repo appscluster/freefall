@@ -95,15 +95,15 @@ make doctor                                                  # source checkout o
 
 The app writes `readiness.json` when it opens and on every request (permissions, whether the model key is saved, the talk shortcut; never a key or your text). In `make doctor`, the section **Freefall.app's own permissions** is the one that counts; the permissions at the top belong to the terminal and matter only for `freefall run` there. If a request does nothing, the answer card names the missing permission and where to turn it on.
 
-**Linux (Ubuntu 24.04+ / X11 & Wayland).** Build from source in one command (Python 3.11+ or `uv` plus Rust):
+**Linux (Ubuntu 24.04+ / X11 & Wayland).** Build the native Linux desktop app (`freefall-linux-app`), headless CLI (`freefall-linux`), and managed brain in one command (Python 3.11+ or `uv` plus Rust):
 
 ```bash
 git clone https://github.com/walidboulanouar/freefall && cd freefall
 scripts/install.sh                                  # .venv brain + freefall-linux-app + freefall-linux
-clients/target/release/freefall-linux-app           # native tray, Quick-Ask popover, Guide draw overlay, managed brain
+clients/target/release/freefall-linux-app           # native tray, Canopy popover, transparent overlay, Settings & History
 ```
 
-Or package as a Debian/Ubuntu `.deb` (`make deb-linux`) or AppImage (`make appimage-linux`, then run `Freefall-x86_64.AppImage app` for the desktop UI or `Freefall-x86_64.AppImage client ...` for the CLI).
+Or package as a Debian/Ubuntu `.deb` (`make deb-linux`) or AppImage (`make appimage-linux`, then run `Freefall-x86_64.AppImage app` for the desktop UI or `Freefall-x86_64.AppImage client ...` for the CLI). See [The Linux desktop app](#the-linux-desktop-app) for screenshots, voice setup, and OpenAI-compatible / OmniRoute configuration.
 
 To try the offline demo with a simulated screen using the CLI:
 
@@ -156,6 +156,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
+- **Native Linux desktop app.** A GTK3 + Cairo desktop app (`freefall-linux-app`) for Ubuntu 24.04+ (X11 and Wayland) with a StatusNotifierItem tray menu, frameless Canopy popover, transparent click-through companion and Guide annotation overlay, on-device `whisper:small` voice with global `Ctrl+Space` push-to-talk, 7-pane Settings (including OmniRoute / OpenAI-compatible gateways and Freedesktop Secret Service keyring), and split-pane Task History. See [The Linux desktop app](#the-linux-desktop-app).
 - **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **The best model by default.** On first launch Freefall picks the best working model from the public benchmark ([BENCHMARKS.md](BENCHMARKS.md)), one that passed every safety check, and keeps that pick. A model you choose always wins.
@@ -350,6 +351,47 @@ Swift tests run offline (no capture, no microphone, no posted input; one test st
 cd app && ./scripts/test.sh                # use this rather than plain `swift test` with only the Command Line Tools
 ```
 
+## The Linux desktop app
+
+`freefall-linux-app` brings the Freefall desktop experience to Ubuntu 24.04+ on X11 and Wayland: a Rust runtime that manages the local brain, persistent WebSocket session, audio capture, AT-SPI inspection, input execution, and Secret Service keyring, paired with a native GTK3 + Cairo interface styled to match the macOS app.
+
+<p align="center">
+  <img src="assets/freefall-linux-popover-dark.png" width="364" alt="Freefall Linux desktop popover: frameless dark Canopy card showing Screen to OmniRoute status, Ask input with microphone button and ^Space keycap, Live toggle, Dry-run/Background/Guide/Drive mode bar, active Now timeline with per-step durations and Stop button, Recent section, and History/Settings/Quit footer.">
+</p>
+
+What the Linux desktop app includes:
+
+- **Persistent session & frameless popover.** Keeps one live WebSocket connection to the local brain across tasks, renders the dark Canopy popover card (frameless with rounded corners on composited desktops), and exposes a StatusNotifierItem system tray icon with a native right-click context menu (Open/Hide, Stop, Mode switch, Live toggle, History, Settings, Quit).
+- **Four input modes.** `Dry-run` plans without acting; `Background` acts via Linux AT-SPI accessibility without taking over your pointer; `Guide` explains and draws on screen without clicking; `Drive` (explicit opt-in) drives real mouse and keyboard input via X11 `XTest` or the Wayland `RemoteDesktop` portal. `Esc` twice stops everything in every mode; in `Drive` mode, moving the mouse or typing also takes back control immediately.
+- **Voice, on-device STT & spoken replies.** Hold `Ctrl+Space` (X11 global hotkey or Wayland GlobalShortcuts) or click the microphone button to speak. Defaults to local on-device `whisper:small` speech-to-text (no cloud audio required), logs `Heard: "..."` as each transcript arrives, supports `--stt-language` overrides, and optionally speaks replies aloud via local TTS (`espeak-ng` / `spd-say`) with configurable speech rate (`-r`).
+- **Transparent click-through companion & Guide overlay.** A full-screen Cairo overlay draws the animated Canopy Drop Buddy (optionally following your cursor), live microphone RMS pulse rings while listening, parabolic flight with a dotted trail and click ripple while acting, a floating speech pill, and real on-screen Guide annotations (`box`, `circle`, `ellipse`, `line`, `arrow`, `stroke`, `step`, `label`, `card`).
+
+<p align="center">
+  <img src="assets/freefall-linux-overlay-dark.png" width="720" alt="Freefall Linux transparent overlay: Guide mode orange bounding box and Step 1 badge around Search field, amber arrow labeled Click here, blue Guide Answer card, animated Canopy Drop Buddy with microphone pulse rings and dotted flight trail, and floating dark speech pill showing Find Jev in Directory.">
+</p>
+
+- **7-pane Settings & OpenAI-compatible gateways (OmniRoute, Ollama, vLLM).** Manage General options, Voice (including an in-app speech model download/status manager for `whisper:small`, `whisper:turbo`, `parakeet:v3`, and `canary:180m-flash`), Models (provider presets, custom OpenAI-compatible Base URL such as OmniRoute at `http://127.0.0.1:20128/v1`, and 5 API key slots saved in the Freedesktop Secret Service keyring), Safety, Shortcuts, Privacy (running-app picker for Private single-app capture, Local Memory in `~/.freefall/memory.json`, and Per-App Notes), and About (diagnostic report).
+
+<p align="center">
+  <img src="assets/freefall-linux-settings-dark.png" width="700" alt="Freefall Linux 7-pane Settings window with General, Voice, Models, Safety, Shortcuts, Privacy, and About tabs, Canopy toggle switches, and Save and Restart Brain action.">
+</p>
+
+- **Split-pane Task History.** Persists runs locally to `~/.local/share/freefall/history.json`, grouped into Today, Yesterday, and Earlier with live search, per-step proportional timing bars, one-click **Replay in Dry-run**, and **Copy log**.
+
+<p align="center">
+  <img src="assets/freefall-linux-history-dark.png" width="760" alt="Freefall Linux split-pane History window showing search bar, Today task list, and task detail with four completed steps, proportional timing bars, Replay in Dry-run, and Copy log buttons.">
+</p>
+
+- **Safety & privacy invariants.** AT-SPI password/secret fields are visually blacked out on captured frames before leaving the machine, Private mode fails closed if the target app is not running, consent is requested before the first hosted frame, and API keys stay in the desktop keyring (never written to disk configs or logs).
+
+Run the Linux Rust tests offline or package `.deb` / AppImage artifacts:
+
+```bash
+cd clients && cargo test --workspace       # offline protocol, core, headless CLI, and linux-app tests
+make deb-linux                             # Debian/Ubuntu .deb package + systemd --user unit
+make appimage-linux                        # portable Freefall-x86_64.AppImage
+```
+
 ## Use it from other agents (MCP)
 
 `freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
@@ -458,7 +500,7 @@ Measured from the end of speech to feedback, the first action and the first answ
 |---|---|---|---|
 | Open source | Yes, MIT | No | No (an old MIT snapshot exists) |
 | Models | Any: OpenAI, Anthropic, Gemini, OpenRouter, local | OpenAI only | Chosen by the vendor |
-| Platforms | macOS, Windows and Linux (Windows and Linux in preview) | macOS | macOS and Windows |
+| Platforms | macOS, Linux (native desktop app, X11 & Wayland), Windows (preview) | macOS | macOS and Windows |
 | Price | Free, you pay your model usage | ChatGPT Pro, from $100 a month | Free tier, $20 and $100 plans |
 
 Details for other products as of December 2026.
@@ -561,7 +603,7 @@ Replace the example URL with your gateway URL; for a gateway on another host, us
 
 **The app says it cannot find its brain.** Run `make app` in the Freefall folder (it records where the brain lives), then click Retry. `make doctor` explains anything else that is missing.
 
-**Windows or Linux?** Yes, in preview. Next to the Mac app, v0.3.0 ships a Windows installer (an MSI, not signed yet) and a Linux AppImage (X11 and Wayland), on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest). On both, nothing is captured or sent before you agree to the services named. Both still need more testing on real machines, so expect rough edges and please report what you find.
+**Windows or Linux?** Yes. On Linux (Ubuntu 24.04+, X11 & Wayland), `freefall-linux-app` provides a full native desktop app with tray menu, Canopy popover, transparent overlay, on-device voice, 7-pane Settings, and Task History—build it with `scripts/install.sh` or package it via `make deb-linux` / `make appimage-linux` (see [The Linux desktop app](#the-linux-desktop-app)). Next to the Mac app, v0.3.0 also ships a Windows preview installer (an MSI, not signed yet) and Linux AppImage on the [releases page](https://github.com/walidboulanouar/freefall/releases/latest). On both, nothing is captured or sent before you agree to the services named.
 
 <a id="intel-mac"></a>**Intel Mac?** Not supported, and not tested; Freefall says so plainly instead of failing. `Freefall-macOS.dmg` is built for Apple silicon only. A source install (`make app`) stops at the `cryptography` package: since version 49 it ships no ready-made wheel for Intel Macs, so pip builds it, which needs a Rust toolchain and OpenSSL 3 (macOS only has LibreSSL). Freefall does not pin an older `cryptography` because those versions have known security advisories. To try anyway, at your own risk: install Rust with [rustup](https://rustup.rs) and OpenSSL 3 (for example Homebrew's `openssl@3` formula), then run `export OPENSSL_DIR="$(brew --prefix openssl@3)"` and `make app` (the [cryptography install docs](https://cryptography.io/en/latest/installation/#building-cryptography-on-macos) have the details). Other parts may still not work on an Intel Mac.
 
