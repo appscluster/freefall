@@ -27,6 +27,13 @@ pub trait Capture {
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]>;
     /// Top-level windows with their owning process (for Private mode).
     fn windows(&self) -> Vec<WindowInfo>;
+    /// Top-level windows ordered topmost-first for choosing which display a
+    /// Private-mode session opens on. Defaults to `windows()`; X11 overrides
+    /// this so display placement uses real window geometry immediately even
+    /// before Composite+Damage marks a pixmap painted.
+    fn layout_windows(&self) -> Vec<WindowInfo> {
+        self.windows()
+    }
     /// Capture what `plan` allows: its region, masked to `plan.keep` when set.
     /// Windows: Windows.Graphics.Capture (per window in Private mode).
     /// Linux: X11 per-window capture, or the ScreenCast portal on Wayland.

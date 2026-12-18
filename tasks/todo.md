@@ -63,13 +63,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Remove the Windows-only gate on `private_display(...)` in `clients/core/src/runner.rs` so Linux Private-mode sessions select the actual RandR monitor containing the bound target window instead of hardcoding `display = 1`.
 
 **Acceptance criteria:**
-- [ ] `runner.rs` resolves the Private-mode display from `backends.capture.displays()` and `backends.capture.windows()` on Linux (as on Windows), falling back cleanly when Wayland portals omit global window coordinates.
-- [ ] Unit tests verify multi-monitor Private-mode target resolution on secondary monitors in `clients/linux` and `clients/core`.
+- [x] `runner.rs` resolves the Private-mode display from `backends.capture.displays()` and `backends.capture.windows()` on Linux (as on Windows), falling back cleanly when Wayland portals omit global window coordinates.
+- [x] Unit tests verify multi-monitor Private-mode target resolution on secondary monitors in `clients/linux` and `clients/core`.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
-- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux`
-- [ ] Manual check: Verify `x11::X11::monitors()` primary-first ordering and coordinate mapping
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [x] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux`
+- [x] Manual check: Verify `x11::X11::monitors()` primary-first ordering and coordinate mapping
 
 **Dependencies:** None
 

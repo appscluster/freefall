@@ -217,11 +217,11 @@ pub fn run_with_output(
     cfg.mode = a.mode;
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
-        let display = if cfg.platform.as_deref() == Some("windows") {
+        let display = if matches!(cfg.platform.as_deref(), Some("windows" | "linux")) {
             match backends.capture.displays().as_slice() {
                 [] => return Err("no display".into()),
                 [only] => only.id,
-                displays => private_display(hooks.target, displays, &backends.capture.windows())
+                displays => private_display(hooks.target, displays, &backends.capture.layout_windows())
                     .ok_or_else(|| format!("no visible window of {name:?} on any display"))?,
             }
         } else {
@@ -777,5 +777,107 @@ mod tests {
                 .as_deref(),
             Some("FixtureApp")
         );
+    }
+
+    #[test]
+    fn linux_private_mode_picks_the_secondary_display_holding_the_target() {
+        use crate::backend::{Capture, Frame};
+        use crate::privacy::{CapturePlan, WindowInfo};
+        use crate::protocol::{DisplayInfo, encode, ev};
+        use tungstenite::Message;
+
+        struct DualCapture {
+            displays: Vec<DisplayInfo>,
+            windows: Vec<WindowInfo>,
+        }
+        impl Capture for DualCapture {
+            fn displays(&self) -> Vec<DisplayInfo> {
+                self.displays.clone()
+            }
+            fn display_bounds(&self, id: u32) -> Option<[f64; 4]> {
+                self.displays
+                    .iter()
+                    .find(|d| d.id == id)
+                    .map(|d| [d.origin[0], d.origin[1], d.width_pt, d.height_pt])
+            }
+            fn windows(&self) -> Vec<WindowInfo> {
+                self.windows.clone()
+            }
+            fn grab(&mut self, _display: u32, _plan: &CapturePlan) -> Result<Frame, String> {
+                Ok(Frame {
+                    jpeg: fakes::FIXTURE_JPEG.to_vec(),
+                    width: fakes::FIXTURE_SIZE[0],
+                    height: fakes::FIXTURE_SIZE[1],
+                    owner: Some(FAKE_TARGET),
+                })
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("ws://{}/v1/session", listener.local_addr().unwrap());
+        let brain = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let mut first_display = None;
+            while let Ok(msg) = ws.read() {
+                if let Message::Text(text) = msg {
+                    let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+                    match v["type"].as_str().unwrap_or_default() {
+                        ev::SESSION_CREATE => {
+                            first_display = v["data"]["displays"][0]["id"].as_u64();
+                            let created = serde_json::json!({"session": "s_1", "brain": "freefall/0.3"});
+                            ws.send(Message::text(encode(ev::SESSION_CREATED, Some("s_1"), 0.0, 1, &created)))
+                                .unwrap();
+                        }
+                        ev::INPUT_TEXT_APPEND => {
+                            let task = serde_json::json!({"task_id": 1, "state": "done", "title": "t"});
+                            ws.send(Message::text(encode(ev::TASK_UPDATED, Some("s_1"), 1.0, 2, &task)))
+                                .unwrap();
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            first_display
+        });
+
+        let (mut backends, _) = fakes::backends(Some(FAKE_TARGET));
+        backends.capture = Box::new(DualCapture {
+            displays: vec![
+                DisplayInfo {
+                    id: 1,
+                    width_pt: 1920.0,
+                    height_pt: 1080.0,
+                    scale: 1.0,
+                    origin: [0.0, 0.0],
+                },
+                DisplayInfo {
+                    id: 2,
+                    width_pt: 1920.0,
+                    height_pt: 1080.0,
+                    scale: 1.0,
+                    origin: [1920.0, 0.0],
+                },
+            ],
+            windows: vec![WindowInfo {
+                owner: FAKE_TARGET,
+                rect: [2000.0, 100.0, 800.0, 600.0],
+                on_screen: true,
+            }],
+        });
+        let a = parse_args(&s(&[
+            "--brain",
+            &url,
+            "--mode",
+            "dry-run",
+            "--private",
+            "FixtureApp",
+            "--text",
+            "hi",
+        ]))
+        .unwrap();
+        run_with("freefall-linux/0.3", &a, backends, RunHooks::fake()).unwrap();
+        assert_eq!(brain.join().unwrap(), Some(2));
     }
 }

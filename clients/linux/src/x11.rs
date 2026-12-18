@@ -570,6 +570,10 @@ impl Capture for X11Capture {
         windows::private_infos(&owned, self.target, |frame| tracked && paint.painted(frame))
     }
 
+    fn layout_windows(&self) -> Vec<WindowInfo> {
+        windows::layout_infos(&self.owned())
+    }
+
     fn grab(&mut self, display: u32, plan: &CapturePlan) -> Result<Frame, String> {
         let (canvas, owner) = self.grab_canvas(display, plan)?;
         let canvas = canvas.fit_width(pixels::frame_width());

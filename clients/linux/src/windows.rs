@@ -57,6 +57,16 @@ pub fn infos(owned: &[Owned]) -> Vec<WindowInfo> {
         .collect()
 }
 
+/// Topmost-first window list for multi-monitor Private-mode display selection.
+/// `owned` is bottom-to-top (`_NET_CLIENT_LIST_STACKING`), whereas
+/// `private_display` expects topmost-first and uses real geometry even before
+/// the first Composite+Damage paint completes.
+pub fn layout_infos(owned: &[Owned]) -> Vec<WindowInfo> {
+    let mut out = infos(owned);
+    out.reverse();
+    out
+}
+
 /// The listing for Private mode: a window of `target` counts as on screen
 /// only when `painted(frame)` says the app drew all of it since its pixmap
 /// was made (see [`PaintTracker`]). Until then no frame shows it.
@@ -386,5 +396,23 @@ mod tests {
         };
         assert!(private_sources(&owned, reused, &keep[..1], display).is_err());
         assert!(private_sources(&owned, target, &[], display).is_err());
+    }
+
+    #[test]
+    fn layout_infos_orders_topmost_first_for_multi_monitor_selection() {
+        let probe = Probe(HashMap::from([(10, 100)]));
+        // Bottom window on display 1, topmost window on display 2 (right of 1920).
+        let list = vec![
+            win(1, Some(10), [100, 100, 400, 300]),
+            win(2, Some(10), [2000, 100, 400, 300]),
+        ];
+        let owned = owned(&list, &probe);
+        // Unpainted: private_infos marks them off-screen, but layout_infos keeps geometry topmost-first.
+        assert!(private_infos(&owned, Some(owned[0].owner), |_| false).iter().all(|w| !w.on_screen));
+        let layout = layout_infos(&owned);
+        assert_eq!(layout.len(), 2);
+        assert_eq!(layout[0].rect, [2000.0, 100.0, 400.0, 300.0]);
+        assert!(layout[0].on_screen);
+        assert_eq!(layout[1].rect, [100.0, 100.0, 400.0, 300.0]);
     }
 }
