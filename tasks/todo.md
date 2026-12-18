@@ -87,15 +87,15 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Add an `Opener` trait to `clients/core/src/backend.rs` and implement the Linux backend in `clients/linux/src/open.rs` so `open "Firefox"`, `open "Downloads"`, `open "https://..."`, and `open "mailto:..."` work on Ubuntu while preserving Freefall's Private-mode and URL-scheme safety rules (`http`, `https`, `mailto` only; Private mode allows only the bound app and refuses mail drafts).
 
 **Acceptance criteria:**
-- [ ] `.desktop` entry resolution checks standard XDG application dirs (`/usr/share/applications`, `~/.local/share/applications`) without executing arbitrary shell strings (`Command::new` argv only, no `sh -c`).
-- [ ] URLs validate strictly against `http`, `https`, and `mailto` schemes via `xdg-open` (refusing `file://`, `javascript:`, etc.).
-- [ ] Private mode refuses opening foreign apps or mailto drafts; Dry-run validates without launching.
-- [ ] Unit tests cover `.desktop` parsing, ambiguity refusal, URL scheme filtering, and Private-mode confinement.
+- [x] `.desktop` entry resolution checks standard XDG application dirs (`/usr/share/applications`, `~/.local/share/applications`) without executing arbitrary shell strings (`Command::new` argv only, no `sh -c`).
+- [x] URLs validate strictly against `http`, `https`, and `mailto` schemes via `xdg-open` (refusing `file://`, `javascript:`, etc.).
+- [x] Private mode refuses opening foreign apps or mailto drafts; Dry-run validates without launching.
+- [x] Unit tests cover `.desktop` parsing, ambiguity refusal, URL scheme filtering, and Private-mode confinement.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
-- [ ] Build succeeds: `cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-linux --all-targets -- -D warnings`
-- [ ] Manual check: Dry-run `open "https://example.com"` and `open "Files"` via `freefall-linux --fake`
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [x] Build succeeds: `cargo clippy --locked --manifest-path clients/Cargo.toml -p freefall-linux --all-targets -- -D warnings`
+- [x] Manual check: Dry-run `open "https://example.com"` and `open "Files"` via `freefall-linux --fake`
 
 **Dependencies:** None
 

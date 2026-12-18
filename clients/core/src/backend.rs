@@ -90,10 +90,46 @@ pub trait Input {
     }
 }
 
+/// Outcome of an `open "..."` command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenOutcome {
+    pub via: &'static str,
+    pub kind: Option<&'static str>,
+    pub planned: bool,
+}
+
+/// Opens an app, folder, or allowlisted URL (`open "..."`).
+pub trait Opener {
+    fn open(&mut self, target: &str, mode: Mode, private_target: Option<&str>) -> Result<OpenOutcome, String>;
+}
+
+/// Default opener for clients without a native launcher yet.
+pub struct UnsupportedOpener;
+
+impl Opener for UnsupportedOpener {
+    fn open(&mut self, target: &str, mode: Mode, private_target: Option<&str>) -> Result<OpenOutcome, String> {
+        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
+        if let Some(bound) = private_target
+            && app(target) != app(bound)
+        {
+            return Err("off_target_app".into());
+        }
+        if mode == Mode::DryRun {
+            return Ok(OpenOutcome {
+                via: "dry-run",
+                kind: None,
+                planned: true,
+            });
+        }
+        Err("bad_command: this client cannot open apps or folders yet".into())
+    }
+}
+
 /// Every OS seam a client needs, boxed so the session is OS-neutral.
 pub struct Backends {
     pub capture: Box<dyn Capture>,
     pub ax: Box<dyn Accessibility>,
     pub input: Box<dyn Input>,
     pub probe: Box<dyn ProcessProbe>,
+    pub opener: Box<dyn Opener>,
 }

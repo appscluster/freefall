@@ -54,7 +54,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] Task 1: Fix `local_platform()` and Python `win32`/`darwin` fallthroughs for Linux
 - [x] Task 2: Implement Linux-native diagnostics in `freefall doctor`
 - [x] Task 3: Fix Linux multi-monitor Private-mode display selection
-- [ ] Task 4: Implement `open` command backend for Linux apps, URLs, and folders
+- [x] Task 4: Implement `open` command backend for Linux apps, URLs, and folders
 
 ### Checkpoint 1: Linux Core & CLI Parity
 - [ ] `make test-brain`, `make test-linux`, `make test-protocol`, and `make e2e-linux` pass cleanly

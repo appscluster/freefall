@@ -629,20 +629,26 @@ impl<T: Transport> Client<T> {
         Ok(strongest)
     }
 
-    /// `open "name"`: no input events. A session with a target app opens only
-    /// that app (`Notepad` is `notepad.exe`). Dry-run plans it; the clients
-    /// have no launcher yet, so acting says so instead of acknowledging it.
-    fn open(&self, name: &str) -> Result<Value, String> {
-        let app = |s: &str| s.trim().to_lowercase().trim_end_matches(".exe").to_string();
-        if let CaptureScope::Private { name: target, .. } = &self.cfg.scope
-            && app(name) != app(target)
-        {
-            return Err("off_target_app".into());
+    /// `open "name"`: no input events. Delegates to the platform `Opener` seam
+    /// with the current mode and Private-mode target app (if any).
+    fn open(&mut self, name: &str) -> Result<Value, String> {
+        if self.cfg.mode == Mode::Guide {
+            return Err("bad_command: guide mode never opens apps".into());
         }
-        if self.cfg.mode == Mode::DryRun {
-            return Ok(json!({ "via": "dry-run", "planned": ["open"] }));
+        let private_target = match &self.cfg.scope {
+            CaptureScope::Private { name, .. } => Some(name.as_str()),
+            CaptureScope::FullScreen { .. } => None,
+        };
+        let out = self.b.opener.open(name, self.cfg.mode, private_target)?;
+        let mut obj = serde_json::Map::new();
+        obj.insert("via".into(), json!(out.via));
+        if out.planned {
+            obj.insert("planned".into(), json!(["open"]));
         }
-        Err("bad_command: this client cannot open apps or folders yet".into())
+        if let Some(kind) = out.kind {
+            obj.insert("open".into(), json!(kind));
+        }
+        Ok(Value::Object(obj))
     }
 
     fn run_element(&mut self, c: &WireCommand, line: &Line) -> Result<Value, String> {
