@@ -3,6 +3,8 @@
 
 use freefall_protocol::Mode;
 
+use crate::secrets;
+use crate::settings::{AppSettings, MODEL_PRESETS, OnboardingFlow, OnboardingStep};
 use crate::state::AppController;
 
 pub const POPOVER_W: u16 = 440;
@@ -27,21 +29,42 @@ impl Rect {
     }
 }
 
-/// Interactive click target inside the Quick-Ask popover.
+/// Active view displayed in the desktop popover window.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum PopoverView {
+    #[default]
+    Ask,
+    Settings,
+    Onboarding,
+}
+
+/// Interactive click target inside the Quick-Ask / Settings / Onboarding popover.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HitTarget {
     Mode(Mode),
     InputBox,
     SubmitOrStop,
+    ToggleSettings,
+    SelectPreset(usize),
+    ToggleDriveConsent,
+    SaveSettings,
+    OnboardingNext,
+    OnboardingBack,
     Close,
 }
 
-/// Layout geometry for the Quick-Ask popover (pure, hit-tested in unit tests).
+/// Layout geometry for the popover (pure, hit-tested in unit tests).
 pub struct PopoverLayout {
     pub mode_pills: [(Mode, Rect); 4],
     pub input_box: Rect,
     pub action_btn: Rect,
+    pub settings_btn: Rect,
     pub close_btn: Rect,
+    pub preset_rows: [Rect; 5],
+    pub drive_toggle: Rect,
+    pub save_btn: Rect,
+    pub onboarding_next: Rect,
+    pub onboarding_back: Rect,
 }
 
 impl PopoverLayout {
@@ -55,51 +78,127 @@ impl PopoverLayout {
             ],
             input_box: Rect::new(16, 98, 316, 36),
             action_btn: Rect::new(340, 98, 84, 36),
+            settings_btn: Rect::new(334, 12, 64, 24),
             close_btn: Rect::new(404, 12, 24, 24),
+            preset_rows: [
+                Rect::new(16, 62, 408, 24),
+                Rect::new(16, 90, 408, 24),
+                Rect::new(16, 118, 408, 24),
+                Rect::new(16, 146, 408, 24),
+                Rect::new(16, 174, 408, 24),
+            ],
+            drive_toggle: Rect::new(16, 206, 200, 24),
+            save_btn: Rect::new(256, 276, 168, 30),
+            onboarding_next: Rect::new(256, 276, 168, 30),
+            onboarding_back: Rect::new(16, 276, 100, 30),
         }
     }
 
-    pub fn hit_test(&self, x: i32, y: i32) -> Option<HitTarget> {
+    pub fn hit_test(&self, view: PopoverView, x: i32, y: i32) -> Option<HitTarget> {
         if self.close_btn.contains(x, y) {
             return Some(HitTarget::Close);
         }
-        for (mode, rect) in &self.mode_pills {
-            if rect.contains(x, y) {
-                return Some(HitTarget::Mode(*mode));
+        if view != PopoverView::Onboarding && self.settings_btn.contains(x, y) {
+            return Some(HitTarget::ToggleSettings);
+        }
+        match view {
+            PopoverView::Ask => {
+                for (mode, rect) in &self.mode_pills {
+                    if rect.contains(x, y) {
+                        return Some(HitTarget::Mode(*mode));
+                    }
+                }
+                if self.input_box.contains(x, y) {
+                    return Some(HitTarget::InputBox);
+                }
+                if self.action_btn.contains(x, y) {
+                    return Some(HitTarget::SubmitOrStop);
+                }
+                None
+            }
+            PopoverView::Settings => {
+                for (i, rect) in self.preset_rows.iter().enumerate() {
+                    if rect.contains(x, y) {
+                        return Some(HitTarget::SelectPreset(i));
+                    }
+                }
+                if self.drive_toggle.contains(x, y) {
+                    return Some(HitTarget::ToggleDriveConsent);
+                }
+                if self.save_btn.contains(x, y) {
+                    return Some(HitTarget::SaveSettings);
+                }
+                None
+            }
+            PopoverView::Onboarding => {
+                for (i, rect) in self.preset_rows.iter().enumerate() {
+                    if rect.contains(x, y) {
+                        return Some(HitTarget::SelectPreset(i));
+                    }
+                }
+                if self.onboarding_next.contains(x, y) {
+                    return Some(HitTarget::OnboardingNext);
+                }
+                if self.onboarding_back.contains(x, y) {
+                    return Some(HitTarget::OnboardingBack);
+                }
+                None
             }
         }
-        if self.input_box.contains(x, y) {
-            return Some(HitTarget::InputBox);
-        }
-        if self.action_btn.contains(x, y) {
-            return Some(HitTarget::SubmitOrStop);
-        }
-        None
     }
 }
 
-/// Editable Quick-Ask input state (separated from X11 so keyboard handling is unit-tested).
+/// Editable popover state (separated from X11 so keyboard handling is unit-tested).
 #[derive(Debug, Clone, Default)]
 pub struct PopoverModel {
+    pub view: PopoverView,
     pub prompt: String,
+    /// Temporary masked API-key input buffer in Settings (cleared immediately on save).
+    pub api_key_draft: String,
     pub feedback: Option<String>,
     pub visible: bool,
 }
 
 impl PopoverModel {
     pub fn push_char(&mut self, ch: char) {
-        if !ch.is_control() && self.prompt.chars().count() < 240 {
-            self.prompt.push(ch);
-            self.feedback = None;
+        if ch.is_control() {
+            return;
+        }
+        match self.view {
+            PopoverView::Ask => {
+                if self.prompt.chars().count() < 240 {
+                    self.prompt.push(ch);
+                    self.feedback = None;
+                }
+            }
+            PopoverView::Settings => {
+                if self.api_key_draft.chars().count() < 200 {
+                    self.api_key_draft.push(ch);
+                    self.feedback = None;
+                }
+            }
+            PopoverView::Onboarding => {}
         }
     }
 
     pub fn backspace(&mut self) {
-        self.prompt.pop();
+        match self.view {
+            PopoverView::Ask => {
+                self.prompt.pop();
+            }
+            PopoverView::Settings => {
+                self.api_key_draft.pop();
+            }
+            PopoverView::Onboarding => {}
+        }
     }
 
     pub fn take_prompt(&mut self) -> String {
         std::mem::take(&mut self.prompt)
+    }
+
+    pub fn take_api_key_draft(&mut self) -> String {
+        std::mem::take(&mut self.api_key_draft)
     }
 }
 
@@ -179,8 +278,14 @@ impl Surface {
     }
 }
 
-/// Render the Quick-Ask popover UI into `surface`.
-pub fn render_popover(surface: &mut Surface, ctrl: &AppController, model: &PopoverModel) {
+/// Render the Quick-Ask / Settings / Onboarding popover UI into `surface`.
+pub fn render_popover(
+    surface: &mut Surface,
+    ctrl: &AppController,
+    model: &PopoverModel,
+    settings: &AppSettings,
+    onboarding: &OnboardingFlow,
+) {
     let layout = PopoverLayout::standard();
     // Dark slate background + crisp border.
     surface.clear(18, 22, 31);
@@ -191,19 +296,43 @@ pub fn render_popover(surface: &mut Surface, ctrl: &AppController, model: &Popov
     surface.draw_text(16, 15, "FREEFALL", 2, (241, 245, 249));
 
     let badge = ctrl.indicator().badge_text();
-    let badge_rect = Rect::new(140, 12, 250, 22);
+    let badge_rect = Rect::new(136, 12, 190, 22);
     let (br, bg, bb) = if ctrl.status.is_active() {
         (22, 101, 52)
     } else {
         (38, 47, 64)
     };
     surface.fill_rect(badge_rect, br, bg, bb);
-    surface.draw_text(148, 19, &truncate_chars(&badge, 38), 1, (226, 232, 240));
+    surface.draw_text(142, 19, &truncate_chars(&badge, 29), 1, (226, 232, 240));
+
+    if model.view != PopoverView::Onboarding {
+        let label = if model.view == PopoverView::Settings {
+            "ASK"
+        } else {
+            "SETUP"
+        };
+        surface.fill_rect(layout.settings_btn, 51, 65, 85);
+        surface.draw_text(
+            layout.settings_btn.x + 14,
+            layout.settings_btn.y + 8,
+            label,
+            1,
+            (226, 232, 240),
+        );
+    }
 
     // Close button.
     surface.fill_rect(layout.close_btn, 51, 65, 85);
     surface.draw_text(layout.close_btn.x + 8, layout.close_btn.y + 8, "X", 1, (226, 232, 240));
 
+    match model.view {
+        PopoverView::Ask => render_ask_body(surface, &layout, ctrl, model),
+        PopoverView::Settings => render_settings_body(surface, &layout, model, settings),
+        PopoverView::Onboarding => render_onboarding_body(surface, &layout, settings, onboarding),
+    }
+}
+
+fn render_ask_body(surface: &mut Surface, layout: &PopoverLayout, ctrl: &AppController, model: &PopoverModel) {
     // Mode selector pills.
     for (mode, rect) in &layout.mode_pills {
         let selected = ctrl.mode == *mode;
@@ -291,6 +420,148 @@ pub fn render_popover(surface: &mut Surface, ctrl: &AppController, model: &Popov
     );
 }
 
+fn render_settings_body(surface: &mut Surface, layout: &PopoverLayout, model: &PopoverModel, settings: &AppSettings) {
+    surface.draw_text(16, 48, "MODEL (RESTARTS BRAIN ON SAVE):", 1, (148, 163, 184));
+    for (i, ((label, spec), rect)) in MODEL_PRESETS.iter().zip(layout.preset_rows.iter()).enumerate() {
+        let selected = settings.provider == *spec;
+        let (r, g, b) = if selected { (37, 99, 235) } else { (30, 38, 52) };
+        surface.fill_rect(*rect, r, g, b);
+        surface.stroke_rect(*rect, 71, 85, 105);
+        let mark = if selected { "*" } else { " " };
+        let line = format!("{mark} {}. {label}", i + 1);
+        surface.draw_text(rect.x + 8, rect.y + 8, &truncate_chars(&line, 62), 1, (241, 245, 249));
+    }
+
+    let drive_box = if settings.allow_drive {
+        "[X] Allow Drive mode"
+    } else {
+        "[ ] Allow Drive mode"
+    };
+    surface.fill_rect(layout.drive_toggle, 30, 38, 52);
+    surface.stroke_rect(layout.drive_toggle, 71, 85, 105);
+    surface.draw_text(
+        layout.drive_toggle.x + 8,
+        layout.drive_toggle.y + 8,
+        drive_box,
+        1,
+        (226, 232, 240),
+    );
+
+    surface.draw_text(
+        16,
+        238,
+        "API KEY (SAVED TO DESKTOP KEYRING, NEVER DISK):",
+        1,
+        (148, 163, 184),
+    );
+    let key_box = Rect::new(16, 250, 230, 22);
+    surface.fill_rect(key_box, 12, 15, 22);
+    surface.stroke_rect(key_box, 96, 165, 250);
+    let masked = if model.api_key_draft.is_empty() {
+        "(type key to update)".into()
+    } else {
+        secrets::mask_secret(model.api_key_draft.chars().count())
+    };
+    surface.draw_text(key_box.x + 6, key_box.y + 7, &masked, 1, (203, 213, 225));
+
+    surface.fill_rect(layout.save_btn, 34, 197, 94);
+    surface.draw_text(
+        layout.save_btn.x + 12,
+        layout.save_btn.y + 11,
+        "SAVE & RESTART BRAIN",
+        1,
+        (255, 255, 255),
+    );
+
+    if let Some(msg) = &model.feedback {
+        surface.draw_text(16, 316, &truncate_chars(msg, 66), 1, (250, 204, 21));
+    }
+}
+
+fn render_onboarding_body(
+    surface: &mut Surface,
+    layout: &PopoverLayout,
+    settings: &AppSettings,
+    onboarding: &OnboardingFlow,
+) {
+    match onboarding.step {
+        OnboardingStep::ModelPicker => {
+            surface.draw_text(16, 48, "WELCOME TO FREEFALL - PICK A MODEL:", 1, (241, 245, 249));
+            for (i, ((label, spec), rect)) in MODEL_PRESETS.iter().zip(layout.preset_rows.iter()).enumerate() {
+                let selected = settings.provider == *spec;
+                let (r, g, b) = if selected { (37, 99, 235) } else { (30, 38, 52) };
+                surface.fill_rect(*rect, r, g, b);
+                surface.stroke_rect(*rect, 71, 85, 105);
+                let line = format!("{}. {label}", i + 1);
+                surface.draw_text(rect.x + 8, rect.y + 8, &truncate_chars(&line, 62), 1, (241, 245, 249));
+            }
+            surface.draw_text(
+                16,
+                218,
+                "Starts in safe Dry-run mode so you see it work first.",
+                1,
+                (148, 163, 184),
+            );
+            surface.fill_rect(layout.onboarding_next, 37, 99, 235);
+            surface.draw_text(
+                layout.onboarding_next.x + 36,
+                layout.onboarding_next.y + 11,
+                "CONTINUE",
+                1,
+                (255, 255, 255),
+            );
+        }
+        OnboardingStep::Disclosure => {
+            surface.draw_text(
+                16,
+                56,
+                "PRIVACY DISCLOSURE (REQUIRED BEFORE CAPTURE):",
+                1,
+                (250, 204, 21),
+            );
+            let summary = settings.disclosure_summary();
+            for (i, line) in wrap_ascii(&summary, 62).into_iter().take(6).enumerate() {
+                surface.draw_text(16, 84 + (i as i32) * 18, &line, 1, (226, 232, 240));
+            }
+            surface.fill_rect(layout.onboarding_back, 51, 65, 85);
+            surface.draw_text(
+                layout.onboarding_back.x + 28,
+                layout.onboarding_back.y + 11,
+                "BACK",
+                1,
+                (226, 232, 240),
+            );
+            surface.fill_rect(layout.onboarding_next, 34, 197, 94);
+            surface.draw_text(
+                layout.onboarding_next.x + 14,
+                layout.onboarding_next.y + 11,
+                "I UNDERSTAND & AGREE",
+                1,
+                (255, 255, 255),
+            );
+        }
+        OnboardingStep::Done => {}
+    }
+}
+
+fn wrap_ascii(s: &str, max: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = String::new();
+    for word in s.split_whitespace() {
+        if !cur.is_empty() && cur.len() + 1 + word.len() > max {
+            lines.push(std::mem::take(&mut cur));
+        }
+        if !cur.is_empty() {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+    }
+    if !cur.is_empty() {
+        lines.push(cur);
+    }
+    lines
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     let mut out: String = s.chars().take(max).collect();
     if s.chars().count() > max && max >= 3 {
@@ -375,7 +646,8 @@ pub mod x11_window {
     };
     use x11rb::rust_connection::RustConnection;
 
-    use super::{HitTarget, POPOVER_H, POPOVER_W, PopoverLayout, PopoverModel, Surface, render_popover};
+    use super::{HitTarget, POPOVER_H, POPOVER_W, PopoverLayout, PopoverModel, PopoverView, Surface, render_popover};
+    use crate::settings::{AppSettings, OnboardingFlow};
     use crate::state::AppController;
 
     /// High-level UI events polled from the X11 popover window.
@@ -494,11 +766,17 @@ pub mod x11_window {
             self.mapped
         }
 
-        pub fn redraw(&mut self, ctrl: &AppController, model: &PopoverModel) {
+        pub fn redraw(
+            &mut self,
+            ctrl: &AppController,
+            model: &PopoverModel,
+            settings: &AppSettings,
+            onboarding: &OnboardingFlow,
+        ) {
             if !self.mapped {
                 return;
             }
-            render_popover(&mut self.surface, ctrl, model);
+            render_popover(&mut self.surface, ctrl, model, settings, onboarding);
             let _ = self.conn.put_image(
                 ImageFormat::Z_PIXMAP,
                 self.win,
@@ -514,13 +792,13 @@ pub mod x11_window {
             let _ = self.conn.flush();
         }
 
-        pub fn poll_events(&mut self) -> Vec<WindowEvent> {
+        pub fn poll_events(&mut self, view: PopoverView) -> Vec<WindowEvent> {
             let mut out = Vec::new();
             let layout = PopoverLayout::standard();
             while let Ok(Some(ev)) = self.conn.poll_for_event() {
                 match ev {
                     Event::ButtonPress(b) if b.detail == 1 => {
-                        if let Some(hit) = layout.hit_test(b.event_x as i32, b.event_y as i32) {
+                        if let Some(hit) = layout.hit_test(view, b.event_x as i32, b.event_y as i32) {
                             out.push(WindowEvent::Click(hit));
                         }
                     }
@@ -578,14 +856,45 @@ mod tests {
     #[test]
     fn popover_layout_hit_tests_modes_input_and_action_button() {
         let layout = PopoverLayout::standard();
-        assert_eq!(layout.hit_test(30, 65), Some(HitTarget::Mode(Mode::DryRun)));
-        assert_eq!(layout.hit_test(140, 65), Some(HitTarget::Mode(Mode::Background)));
-        assert_eq!(layout.hit_test(250, 65), Some(HitTarget::Mode(Mode::Drive)));
-        assert_eq!(layout.hit_test(350, 65), Some(HitTarget::Mode(Mode::Guide)));
-        assert_eq!(layout.hit_test(100, 110), Some(HitTarget::InputBox));
-        assert_eq!(layout.hit_test(360, 110), Some(HitTarget::SubmitOrStop));
-        assert_eq!(layout.hit_test(410, 20), Some(HitTarget::Close));
-        assert_eq!(layout.hit_test(5, 5), None);
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 30, 65),
+            Some(HitTarget::Mode(Mode::DryRun))
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 140, 65),
+            Some(HitTarget::Mode(Mode::Background))
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 250, 65),
+            Some(HitTarget::Mode(Mode::Drive))
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 350, 65),
+            Some(HitTarget::Mode(Mode::Guide))
+        );
+        assert_eq!(layout.hit_test(PopoverView::Ask, 100, 110), Some(HitTarget::InputBox));
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 360, 110),
+            Some(HitTarget::SubmitOrStop)
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Ask, 360, 20),
+            Some(HitTarget::ToggleSettings)
+        );
+        assert_eq!(layout.hit_test(PopoverView::Ask, 410, 20), Some(HitTarget::Close));
+        assert_eq!(layout.hit_test(PopoverView::Ask, 5, 5), None);
+        assert_eq!(
+            layout.hit_test(PopoverView::Settings, 40, 70),
+            Some(HitTarget::SelectPreset(0))
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Settings, 300, 290),
+            Some(HitTarget::SaveSettings)
+        );
+        assert_eq!(
+            layout.hit_test(PopoverView::Onboarding, 300, 290),
+            Some(HitTarget::OnboardingNext)
+        );
     }
 
     #[test]
@@ -599,10 +908,16 @@ mod tests {
         assert_eq!(model.prompt, "scroll down");
 
         let ctrl = AppController::new("Local");
+        let settings = AppSettings::default();
+        let onboarding = OnboardingFlow::for_settings(&settings);
         let mut surface = Surface::new(POPOVER_W as usize, POPOVER_H as usize);
-        render_popover(&mut surface, &ctrl, &model);
+        render_popover(&mut surface, &ctrl, &model, &settings, &onboarding);
         assert_eq!(surface.bgra.len(), (POPOVER_W as usize) * (POPOVER_H as usize) * 4);
-        // Header text & dark background rendered (non-zero alpha everywhere).
         assert!(surface.bgra.chunks_exact(4).all(|px| px[3] == 255));
+
+        model.view = PopoverView::Settings;
+        render_popover(&mut surface, &ctrl, &model, &settings, &onboarding);
+        model.view = PopoverView::Onboarding;
+        render_popover(&mut surface, &ctrl, &model, &settings, &onboarding);
     }
 }

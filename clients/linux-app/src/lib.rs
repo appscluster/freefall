@@ -2,6 +2,8 @@
 //! and managed local Python brain supervisor.
 
 pub mod brain;
+pub mod secrets;
+pub mod settings;
 pub mod state;
 pub mod tray;
 pub mod ui;
@@ -17,10 +19,12 @@ use freefall_client_core::protocol::Mode;
 use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
 use freefall_client_core::safety::UserEvent;
 
-use crate::brain::{BrainLaunchSpec, BrainSupervisor};
+use crate::brain::BrainSupervisor;
+use crate::secrets::{MemorySecrets, SecretStore};
+use crate::settings::{AppSettings, OnboardingFlow, OnboardingStep};
 use crate::state::{AppController, provider_display_name};
 use crate::tray::{TrayAction, TrayHandle, TrayState};
-use crate::ui::PopoverModel;
+use crate::ui::{PopoverModel, PopoverView};
 
 pub const APP_CLIENT_NAME: &str = concat!(
     "freefall-linux/",
@@ -208,17 +212,40 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
         return Ok(());
     }
 
+    let settings_path = AppSettings::default_path();
+    let mut settings = settings_path
+        .as_deref()
+        .and_then(|p| AppSettings::load(p).ok())
+        .unwrap_or_default();
+    if let Some(p) = &args.provider {
+        settings.provider = p.clone();
+    }
+    if let Some(d) = &args.decider {
+        settings.decider = d.clone();
+    }
+    if let Some(s) = &args.stt {
+        settings.stt = s.clone();
+    }
+    if let Some(app) = &args.private {
+        settings.private_app = Some(app.clone());
+    }
+    if args.allow_drive {
+        settings.allow_drive = true;
+    }
+
+    let secret_store: Box<dyn SecretStore> = match secrets::open_system_secrets() {
+        Ok(store) => store,
+        Err(note) => {
+            eprintln!("note: {note}; API keys will stay in memory for this session only");
+            Box::new(MemorySecrets::default())
+        }
+    };
+
     let mut supervisor: Option<BrainSupervisor> = None;
     let (brain_url, owner_token) = if let Some(url) = &args.brain {
         (url.clone(), None)
     } else {
-        let spec = BrainLaunchSpec {
-            provider: args.provider.clone(),
-            decider: args.decider.clone(),
-            stt: args.stt.clone(),
-            port: args.port,
-            ..Default::default()
-        };
+        let spec = settings.to_brain_spec(args.port, Some(secret_store.as_ref()));
         let sup = BrainSupervisor::start(spec)?;
         if let Some(note) = sup.moved_note() {
             eprintln!("{note}");
@@ -229,9 +256,10 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
         (url, tok)
     };
 
-    let mut ctrl = AppController::new(provider_display_name(args.provider.as_deref()));
-    ctrl.drive_consent = args.allow_drive;
-    ctrl.private_app = args.private.clone();
+    let mut ctrl = AppController::new(provider_display_name(Some(&settings.provider)));
+    ctrl.drive_consent = settings.allow_drive;
+    ctrl.private_app = settings.private_app.clone();
+    let onboarding = OnboardingFlow::for_settings(&settings);
 
     let (tray_tx, tray_rx) = mpsc::channel();
     let (tray, tray_note) = TrayHandle::start(TrayState::from_app(&ctrl.status, &ctrl.indicator()), tray_tx);
@@ -244,12 +272,13 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
     if args.smoke_test {
         let mut surface = ui::Surface::new(ui::POPOVER_W as usize, ui::POPOVER_H as usize);
         let model = PopoverModel::default();
-        ui::render_popover(&mut surface, &ctrl, &model);
+        ui::render_popover(&mut surface, &ctrl, &model, &settings, &onboarding);
         println!(
-            "smoke-test ok: brain={} owns_process={} tray_registered={}",
+            "smoke-test ok: brain={} owns_process={} tray_registered={} disclosure_accepted={}",
             brain_url,
             supervisor.as_ref().is_some_and(BrainSupervisor::owns_process),
-            tray.is_registered()
+            tray.is_registered(),
+            settings.disclosure_accepted
         );
         drop(supervisor);
         return Ok(());
@@ -257,6 +286,12 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
 
     // One-shot prompt mode (`--ask TEXT`): submit immediately and exit on completion.
     if let Some(prompt) = args.ask {
+        if !args.fake && !settings.can_capture_real_screen(args.yes) {
+            drop(supervisor);
+            return Err(
+                "privacy disclosure has not been accepted yet; run interactive onboarding or pass --yes".into(),
+            );
+        }
         let submitted = ctrl.submit_task(&prompt)?;
         tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
         let run = spawn_task_worker(TaskRequest {
@@ -267,7 +302,7 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
             drive_consent: ctrl.drive_consent,
             private: ctrl.private_app.clone(),
             fake: args.fake,
-            yes: args.yes,
+            yes: args.yes || settings.disclosure_accepted,
         });
         loop {
             match run.rx.recv_timeout(Duration::from_millis(50)) {
@@ -305,35 +340,74 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
 
     #[cfg(target_os = "linux")]
     {
-        run_interactive_loop(args, brain_url, owner_token, ctrl, tray, tray_rx, supervisor)
+        run_interactive_loop(InteractiveContext {
+            args,
+            brain_url,
+            owner_token,
+            ctrl,
+            settings,
+            settings_path,
+            onboarding,
+            secret_store,
+            tray,
+            tray_rx,
+            supervisor,
+        })
     }
     #[cfg(not(target_os = "linux"))]
     {
-        let _ = (tray_rx, supervisor);
+        let _ = (tray_rx, supervisor, settings_path, secret_store);
         Err("interactive Linux desktop popover runs on Linux only; use --smoke-test or --ask --fake".into())
     }
 }
 
 #[cfg(target_os = "linux")]
-fn run_interactive_loop(
+struct InteractiveContext {
     args: AppArgs,
     brain_url: String,
     owner_token: Option<String>,
-    mut ctrl: AppController,
+    ctrl: AppController,
+    settings: AppSettings,
+    settings_path: Option<std::path::PathBuf>,
+    onboarding: OnboardingFlow,
+    secret_store: Box<dyn SecretStore>,
     tray: TrayHandle,
     tray_rx: Receiver<TrayAction>,
-    mut supervisor: Option<BrainSupervisor>,
-) -> Result<(), String> {
+    supervisor: Option<BrainSupervisor>,
+}
+
+#[cfg(target_os = "linux")]
+fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
     use crate::ui::HitTarget;
     use crate::ui::x11_window::{WindowEvent, X11Popover};
 
+    let InteractiveContext {
+        args,
+        mut brain_url,
+        mut owner_token,
+        mut ctrl,
+        mut settings,
+        settings_path,
+        mut onboarding,
+        mut secret_store,
+        tray,
+        tray_rx,
+        mut supervisor,
+    } = ctx;
+
     let mut popover = X11Popover::create()?;
+    let initial_view = if onboarding.step == OnboardingStep::Done {
+        PopoverView::Ask
+    } else {
+        PopoverView::Onboarding
+    };
     let mut model = PopoverModel {
+        view: initial_view,
         visible: true,
         ..Default::default()
     };
     popover.set_visible(true);
-    popover.redraw(&ctrl, &model);
+    popover.redraw(&ctrl, &model, &settings, &onboarding);
 
     let mut active_run: Option<ActiveRun> = None;
     let mut last_esc: Option<Instant> = None;
@@ -357,10 +431,10 @@ fn run_interactive_loop(
             }
         }
 
-        for ev in popover.poll_events() {
+        for ev in popover.poll_events(model.view) {
             dirty = true;
             match ev {
-                WindowEvent::CloseRequested => {
+                WindowEvent::CloseRequested | WindowEvent::Click(HitTarget::Close) => {
                     if tray.is_registered() {
                         model.visible = false;
                         popover.set_visible(false);
@@ -387,39 +461,103 @@ fn run_interactive_loop(
                         model.feedback = Some("Stopped (Esc twice)".into());
                     }
                 }
-                WindowEvent::Enter => {
-                    if !ctrl.status.is_active() {
-                        let prompt = model.take_prompt();
-                        match ctrl.submit_task(&prompt) {
-                            Ok(submitted) => {
-                                model.feedback = None;
-                                active_run = Some(spawn_task_worker(TaskRequest {
-                                    brain_url: brain_url.clone(),
-                                    owner_token: owner_token.clone(),
-                                    prompt: submitted,
-                                    mode: ctrl.mode,
-                                    drive_consent: ctrl.drive_consent,
-                                    private: ctrl.private_app.clone(),
-                                    fake: args.fake,
-                                    yes: args.yes,
-                                }));
-                            }
-                            Err(e) => model.feedback = Some(e),
+                WindowEvent::Click(HitTarget::ToggleSettings) => {
+                    model.view = if model.view == PopoverView::Settings {
+                        PopoverView::Ask
+                    } else {
+                        PopoverView::Settings
+                    };
+                    model.feedback = None;
+                }
+                WindowEvent::Click(HitTarget::SelectPreset(idx)) => {
+                    onboarding.select_preset(idx, &mut settings);
+                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
+                }
+                WindowEvent::Click(HitTarget::ToggleDriveConsent) => {
+                    settings.allow_drive = !settings.allow_drive;
+                    ctrl.drive_consent = settings.allow_drive;
+                }
+                WindowEvent::Click(HitTarget::SaveSettings) => {
+                    let draft_key = model.take_api_key_draft();
+                    let key_pair = if draft_key.trim().is_empty() {
+                        None
+                    } else {
+                        Some((settings.provider.as_str(), draft_key.as_str()))
+                    };
+                    let saved = if let Some(path) = &settings_path {
+                        settings::apply_settings_and_key(&settings, path, key_pair, args.port, secret_store.as_mut())
+                    } else {
+                        if let Some((vendor, sec)) = key_pair {
+                            secret_store.set_key(vendor, sec)?;
                         }
+                        Ok(settings.to_brain_spec(args.port, Some(secret_store.as_ref())))
+                    };
+                    match saved {
+                        Ok(new_spec) => {
+                            ctrl.provider_label = provider_display_name(Some(&settings.provider));
+                            if let Some(sup) = supervisor.as_mut() {
+                                match sup.restart(new_spec) {
+                                    Ok(()) => {
+                                        brain_url = sup.brain_url().to_string();
+                                        owner_token = sup.owner_token().map(str::to_string);
+                                        model.feedback = Some("Saved (keyring) & restarted brain".into());
+                                    }
+                                    Err(e) => model.feedback = Some(format!("Brain restart failed: {e}")),
+                                }
+                            } else {
+                                model.feedback = Some("Saved settings (external brain)".into());
+                            }
+                        }
+                        Err(e) => model.feedback = Some(e),
                     }
                 }
-                WindowEvent::Click(HitTarget::Close) => {
-                    if tray.is_registered() {
-                        model.visible = false;
-                        popover.set_visible(false);
-                    } else {
-                        if let Some(run) = &active_run {
-                            run.cancel.store(true, Ordering::SeqCst);
+                WindowEvent::Click(HitTarget::OnboardingNext) => match onboarding.step {
+                    OnboardingStep::ModelPicker => onboarding.advance_to_disclosure(),
+                    OnboardingStep::Disclosure => {
+                        onboarding.accept_disclosure(&mut settings);
+                        if let Some(path) = &settings_path {
+                            let _ = settings.save(path);
                         }
+                        ctrl.provider_label = provider_display_name(Some(&settings.provider));
                         if let Some(sup) = supervisor.as_mut() {
-                            sup.stop();
+                            let spec = settings.to_brain_spec(args.port, Some(secret_store.as_ref()));
+                            if sup.restart(spec).is_ok() {
+                                brain_url = sup.brain_url().to_string();
+                                owner_token = sup.owner_token().map(str::to_string);
+                            }
                         }
-                        return Ok(());
+                        model.view = PopoverView::Ask;
+                        model.feedback = Some("Ready — try a safe Dry-run prompt".into());
+                    }
+                    OnboardingStep::Done => model.view = PopoverView::Ask,
+                },
+                WindowEvent::Click(HitTarget::OnboardingBack) => {
+                    onboarding.decline_disclosure(&mut settings);
+                }
+                WindowEvent::Enter => {
+                    if model.view == PopoverView::Ask && !ctrl.status.is_active() {
+                        if !args.fake && !settings.can_capture_real_screen(args.yes) {
+                            model.view = PopoverView::Onboarding;
+                            model.feedback = Some("Accept privacy disclosure first".into());
+                        } else {
+                            let prompt = model.take_prompt();
+                            match ctrl.submit_task(&prompt) {
+                                Ok(submitted) => {
+                                    model.feedback = None;
+                                    active_run = Some(spawn_task_worker(TaskRequest {
+                                        brain_url: brain_url.clone(),
+                                        owner_token: owner_token.clone(),
+                                        prompt: submitted,
+                                        mode: ctrl.mode,
+                                        drive_consent: ctrl.drive_consent,
+                                        private: ctrl.private_app.clone(),
+                                        fake: args.fake,
+                                        yes: args.yes || settings.disclosure_accepted,
+                                    }));
+                                }
+                                Err(e) => model.feedback = Some(e),
+                            }
+                        }
                     }
                 }
                 WindowEvent::Click(HitTarget::Mode(mode)) => match ctrl.set_mode(mode) {
@@ -432,6 +570,9 @@ fn run_interactive_loop(
                         if let Some(run) = &active_run {
                             run.cancel.store(true, Ordering::SeqCst);
                         }
+                    } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
+                        model.view = PopoverView::Onboarding;
+                        model.feedback = Some("Accept privacy disclosure first".into());
                     } else {
                         let prompt = model.take_prompt();
                         match ctrl.submit_task(&prompt) {
@@ -445,7 +586,7 @@ fn run_interactive_loop(
                                     drive_consent: ctrl.drive_consent,
                                     private: ctrl.private_app.clone(),
                                     fake: args.fake,
-                                    yes: args.yes,
+                                    yes: args.yes || settings.disclosure_accepted,
                                 }));
                             }
                             Err(e) => model.feedback = Some(e),
@@ -482,7 +623,7 @@ fn run_interactive_loop(
 
         if dirty {
             tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
-            popover.redraw(&ctrl, &model);
+            popover.redraw(&ctrl, &model, &settings, &onboarding);
         }
 
         std::thread::sleep(Duration::from_millis(25));

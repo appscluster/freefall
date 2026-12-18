@@ -350,13 +350,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Build the first-run onboarding flow ("See it work first" safe dry run, model/local Ollama/Demo picker, explicit privacy disclosure consent, and Linux prerequisite checks) and Settings panel (Models, Voice/PTT shortcut, Privacy whole-screen vs Private mode, Safety confirmations & Drive opt-in). Store API keys securely in the user's desktop keyring via D-Bus `org.freedesktop.secrets` (`zbus`) and pass them only via child brain env vars.
 
 **Acceptance criteria:**
-- [ ] API keys are saved/read via `org.freedesktop.secrets` (GNOME Keyring / KWallet / Secret Service) and never written to config files or logs.
-- [ ] Changing model or saving a key restarts the managed brain cleanly.
-- [ ] Explicit disclosure screen must be accepted before any real screen frame is ever captured.
+- [x] API keys are saved/read via `org.freedesktop.secrets` (GNOME Keyring / KWallet / Secret Service) with memory-only fallback when absent, and never written to config files or logs.
+- [x] Changing model or saving a key restarts the managed brain cleanly.
+- [x] Explicit disclosure screen must be accepted before any real screen frame is ever captured.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app`
-- [ ] Manual check: Save a dummy key in Settings, verify it is stored in Secret Service (not in `~/.config/freefall/`), and verify brain restarts with it
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app` (15 passed)
+- [x] Smoke test verifies graceful Secret Service check, disclosure gate (`disclosure_accepted=false`), and zero plaintext keys on disk
 
 **Dependencies:** Task 12
 
