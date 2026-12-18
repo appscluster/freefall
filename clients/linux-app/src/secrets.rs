@@ -7,12 +7,13 @@
 
 use std::collections::BTreeMap;
 
-/// Supported hosted model providers and the environment variable the brain reads.
-pub const KEY_PROVIDERS: [(&str, &str); 4] = [
+/// Supported hosted & custom model providers and the environment variable the brain reads.
+pub const KEY_PROVIDERS: [(&str, &str); 5] = [
     ("anthropic", "ANTHROPIC_API_KEY"),
     ("openai", "OPENAI_API_KEY"),
     ("gemini", "GEMINI_API_KEY"),
     ("openrouter", "OPENROUTER_API_KEY"),
+    ("openai-compatible", "OPENAI_COMPATIBLE_API_KEY"),
 ];
 
 /// Map a vendor name (case-insensitive) to its brain API-key env var.
