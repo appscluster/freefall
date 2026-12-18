@@ -240,10 +240,22 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             }
         }
 
-        // Drain PTT mic buffer.
+        // Drain PTT mic buffer and emit real-time RMS level for Buddy pulse rings.
         if let Some(cap) = &mic {
+            let mut last_rms: Option<f64> = None;
             for chunk in cap.drain() {
+                if !chunk.is_empty() {
+                    let sum_sq: f64 = chunk.iter().map(|&s| (s as f64) * (s as f64)).sum();
+                    let rms = (sum_sq / (chunk.len() as f64)).sqrt() / 32768.0;
+                    last_rms = Some((rms * 5.0).clamp(0.0, 1.0));
+                }
                 recorded_pcm.extend_from_slice(&chunk);
+            }
+            if let Some(level) = last_rms {
+                gtk.send_overlay_event(&serde_json::json!({
+                    "type": "overlay_mic",
+                    "level": level,
+                }));
             }
         }
 
@@ -443,7 +455,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         answer_is_problem = false;
                     }
                 }
-                SessionEvent::DrawUpdated => {}
+                SessionEvent::DrawUpdated => {
+                    gtk.send_overlay_event(&draw_bridge.snapshot_json(now));
+                }
                 SessionEvent::Error { message } => {
                     if let Some(mut task) = current_task.take() {
                         task.finish(false, "failed", Some(message.clone()));
@@ -823,6 +837,37 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
 
         if dirty || confirm_pill.is_active() {
             tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+            let buddy_state = if mic.is_some() {
+                "listening"
+            } else {
+                match &ctrl.status {
+                    AppStatus::Idle => "idle",
+                    AppStatus::Listening => "listening",
+                    AppStatus::Thinking => "thinking",
+                    AppStatus::Working(_) => "working",
+                    AppStatus::Paused(_) => "paused",
+                    AppStatus::Done(_) => "done",
+                    AppStatus::Error(_) => "error",
+                }
+            };
+            let pill_text = if mic.is_some() {
+                Some("Listening…".to_string())
+            } else if let Some(t) = &current_task {
+                Some(t.title.clone())
+            } else if let Some(a) = &answer
+                && !answer_is_problem
+            {
+                Some(a.chars().take(72).collect())
+            } else {
+                None
+            };
+            gtk.send_overlay_event(&serde_json::json!({
+                "type": "overlay_state",
+                "show_buddy": settings.show_buddy,
+                "follow_cursor": settings.follow_cursor,
+                "state": buddy_state,
+                "pill": pill_text,
+            }));
             send_ui(
                 &mut gtk,
                 view,

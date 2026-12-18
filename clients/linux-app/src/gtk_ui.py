@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import sys
 import threading
 import time
@@ -1804,6 +1805,544 @@ class FreefallWindow(Gtk.Window):
         self.stt_combo.set_active(active_idx)
 
 
+def _rounded_rect(cr: cairo.Context, x: float, y: float, w: float, h: float, r: float) -> None:
+    r = min(r, w / 2.0, h / 2.0)
+    cr.new_sub_path()
+    cr.arc(x + w - r, y + r, r, -math.pi / 2.0, 0.0)
+    cr.arc(x + w - r, y + h - r, r, 0.0, math.pi / 2.0)
+    cr.arc(x + r, y + h - r, r, math.pi / 2.0, math.pi)
+    cr.arc(x + r, y + r, r, math.pi, 1.5 * math.pi)
+    cr.close_path()
+
+
+class FreefallOverlay(Gtk.Window):
+    """Transparent click-through full-screen Cairo overlay matching macOS
+    Overlay.swift, BuddyViews.swift, Flight.swift, and DrawOverlay.swift.
+
+    Renders:
+    - Animated Canopy orange Drop Buddy (cursor follow, mic pulse rings,
+      parabolic flight with dotted orange trail, click ripples, done burst)
+    - Floating dark frosted Speech Pill beside the Buddy
+    - Real on-screen Guide x-draw annotations (boxes, circles, arrows, steps,
+      labels, freehand strokes, and answer cards)
+    """
+
+    def __init__(self) -> None:
+        super().__init__(type=Gtk.WindowType.POPUP)
+        screen = self.get_screen()
+        visual = screen.get_rgba_visual()
+        if visual is not None:
+            self.set_visual(visual)
+        self.set_app_paintable(True)
+        self.set_decorated(False)
+        self.set_skip_taskbar_hint(True)
+        self.set_skip_pager_hint(True)
+        self.set_accept_focus(False)
+        self.set_focus_on_map(False)
+        self.set_keep_above(True)
+        self.set_type_hint(Gdk.WindowTypeHint.NOTIFICATION)
+
+        # Cover the full virtual desktop across all monitors.
+        self._origin_x = 0
+        self._origin_y = 0
+        self._width = max(1, screen.get_width())
+        self._height = max(1, screen.get_height())
+        self.move(0, 0)
+        self.set_default_size(self._width, self._height)
+        self.resize(self._width, self._height)
+
+        self._show_buddy = True
+        self._follow_cursor = True
+        self._state = "idle"
+        self._pill_text: str | None = None
+        self._mic_level = 0.0
+        self._mic_smooth = 0.0
+        self._draw_items: list[dict] = []
+
+        # Buddy position & parabolic flight state
+        self._x = 320.0
+        self._y = 240.0
+        self._flight: dict | None = None  # {x0,y0,x1,y1,t0,dur,click}
+        self._trail: list[tuple[float, float, float]] = []  # (x, y, t)
+        self._ripple: tuple[float, float, float] | None = None  # (x, y, t0)
+        self._burst_t0: float | None = None
+        self._t0 = time.monotonic()
+
+        self.connect("realize", self._make_click_through)
+        self.connect("size-allocate", lambda _w, _a: self._make_click_through(self))
+        self.connect("draw", self._on_draw)
+
+        GLib.timeout_add(33, self._tick)  # ~30fps smooth animation, zero-work when hidden
+
+    def _make_click_through(self, _w: Gtk.Widget) -> None:
+        empty = cairo.Region()
+        self.input_shape_combine_region(empty)
+        gdk_win = self.get_window()
+        if gdk_win is not None:
+            gdk_win.input_shape_combine_region(empty, 0, 0)
+
+    def apply_message(self, msg: dict) -> bool:
+        kind = msg.get("type")
+        now = time.monotonic()
+        if kind == "overlay_state":
+            prev_state = self._state
+            self._show_buddy = bool(msg.get("show_buddy", True))
+            self._follow_cursor = bool(msg.get("follow_cursor", True))
+            self._state = str(msg.get("state", "idle"))
+            self._pill_text = msg.get("pill")
+            if self._state == "done" and prev_state != "done":
+                self._burst_t0 = now
+            if self._state != "listening":
+                self._mic_level = 0.0
+            self._sync_visibility()
+            self.queue_draw()
+        elif kind == "overlay_mic":
+            self._mic_level = max(0.0, min(1.0, float(msg.get("level", 0.0))))
+        elif kind == "overlay_target":
+            tx = float(msg.get("x", self._x))
+            ty = float(msg.get("y", self._y))
+            is_click = bool(msg.get("click", False))
+            dist = math.hypot(tx - self._x, ty - self._y)
+            dur = min(max(dist / 900.0, 0.35), 0.95)
+            self._flight = {
+                "x0": self._x,
+                "y0": self._y,
+                "x1": tx,
+                "y1": ty,
+                "t0": now,
+                "dur": dur,
+                "click": is_click,
+            }
+            self._sync_visibility()
+            self.queue_draw()
+        elif kind == "overlay_draw":
+            items = msg.get("items")
+            self._draw_items = items if isinstance(items, list) else []
+            self._sync_visibility()
+            self.queue_draw()
+        return False
+
+    def _has_active_visual(self, now: float) -> bool:
+        if self._draw_items:
+            return True
+        if not self._show_buddy:
+            return False
+        if self._state != "idle":
+            return True
+        if self._flight is not None or self._trail:
+            return True
+        if self._ripple is not None and (now - self._ripple[2]) < 0.65:
+            return True
+        if self._burst_t0 is not None and (now - self._burst_t0) < 0.7:
+            return True
+        return False
+
+    def _sync_visibility(self) -> None:
+        now = time.monotonic()
+        want = self._has_active_visual(now)
+        if want and not self.get_visible():
+            self.show_all()
+            self._make_click_through(self)
+        elif not want and self.get_visible():
+            self.hide()
+
+    def _pointer_pos(self) -> tuple[float, float] | None:
+        display = self.get_display()
+        seat = display.get_default_seat()
+        if seat is None:
+            return None
+        ptr = seat.get_pointer()
+        if ptr is None:
+            return None
+        _scr, px, py = ptr.get_position()
+        return float(px), float(py)
+
+    def _tick(self) -> bool:
+        now = time.monotonic()
+        if not self._has_active_visual(now):
+            if self.get_visible():
+                self.hide()
+            return True
+
+        # Smooth mic level decay
+        self._mic_smooth = self._mic_smooth * 0.65 + self._mic_level * 0.35
+
+        # Update parabolic flight or cursor following
+        if self._flight is not None:
+            f = self._flight
+            u = min(1.0, max(0.0, (now - f["t0"]) / max(0.05, f["dur"])))
+            # Cubic ease-out
+            e = 1.0 - (1.0 - u) ** 3
+            dist = math.hypot(f["x1"] - f["x0"], f["y1"] - f["y0"])
+            lift = min(dist * 0.22, 110.0)
+            nx = f["x0"] + (f["x1"] - f["x0"]) * e
+            ny = f["y0"] + (f["y1"] - f["y0"]) * e - math.sin(math.pi * e) * lift
+            self._x, self._y = nx, ny
+            self._trail.append((nx, ny, now))
+            if u >= 1.0:
+                if f["click"]:
+                    self._ripple = (f["x1"], f["y1"], now)
+                self._flight = None
+        elif self._follow_cursor:
+            pos = self._pointer_pos()
+            if pos is not None:
+                tx, ty = pos[0] + 24.0, pos[1] + 20.0
+                self._x += (tx - self._x) * 0.24
+                self._y += (ty - self._y) * 0.24
+
+        # Trim trail & expire ripple/burst
+        self._trail = [pt for pt in self._trail if (now - pt[2]) < 0.45][-18:]
+        if self._ripple is not None and (now - self._ripple[2]) >= 0.65:
+            self._ripple = None
+        if self._burst_t0 is not None and (now - self._burst_t0) >= 0.7:
+            self._burst_t0 = None
+
+        if not self.get_visible():
+            self.show_all()
+            self._make_click_through(self)
+        self.queue_draw()
+        return True
+
+    def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        now = time.monotonic()
+        t = now - self._t0
+
+        # Clear to 100% transparent alpha
+        cr.set_operator(cairo.OPERATOR_SOURCE)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+        cr.paint()
+        cr.set_operator(cairo.OPERATOR_OVER)
+        cr.set_antialias(cairo.ANTIALIAS_BEST)
+
+        # 1. Guide mode on-screen drawings
+        if self._draw_items:
+            self._draw_guide_items(cr)
+
+        # 2. Dotted Canopy flight trail
+        if self._trail:
+            for px, py, pt_t in self._trail:
+                age = max(0.0, (now - pt_t) / 0.45)
+                alpha = max(0.0, 0.72 * (1.0 - age))
+                rad = max(1.2, 3.2 * (1.0 - age * 0.6))
+                cr.new_path()
+                cr.set_source_rgba(*hex_rgb(0xFF7246), alpha)
+                cr.arc(px, py, rad, 0.0, 2.0 * math.pi)
+                cr.fill()
+
+        # 3. Click arrival ripple
+        if self._ripple is not None:
+            rx, ry, rt0 = self._ripple
+            k = min(1.0, max(0.0, (now - rt0) / 0.6))
+            rad = 8.0 + 24.0 * k
+            alpha = max(0.0, 0.8 * (1.0 - k))
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF7246), alpha)
+            cr.set_line_width(2.2)
+            cr.arc(rx, ry, rad, 0.0, 2.0 * math.pi)
+            cr.stroke()
+            # Center dot
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF7246), alpha)
+            cr.arc(rx, ry, 2.8, 0.0, 2.0 * math.pi)
+            cr.fill()
+
+        # 4. Drop Buddy + Speech Pill
+        if self._show_buddy and (self._state != "idle" or self._flight or self._ripple or self._burst_t0):
+            breath = math.sin(t * 2.0 * math.pi / 3.6)
+            self._draw_buddy(cr, self._x, self._y, t, breath, now)
+            if self._pill_text:
+                self._draw_speech_pill(cr, self._x, self._y, self._pill_text, t)
+
+        return False
+
+    def _draw_buddy(self, cr: cairo.Context, tip_x: float, tip_y: float, t: float, breath: float, now: float) -> None:
+        size = 30.0
+        k = size / 28.0
+        cx = tip_x + 13.0 * k
+        cy = tip_y + 13.0 * k
+
+        # Listening mic pulse rings
+        if self._state == "listening":
+            lv = self._mic_smooth
+            r1 = (11.0 + lv * 12.0) * k
+            r2 = (15.0 + lv * 18.0) * k
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF7246), 0.6)
+            cr.set_line_width(1.8)
+            cr.arc(cx, cy, r1, 0.0, 2.0 * math.pi)
+            cr.stroke()
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF7246), 0.25)
+            cr.set_line_width(1.3)
+            cr.arc(cx, cy, r2, 0.0, 2.0 * math.pi)
+            cr.stroke()
+
+        # Done burst ring
+        if self._burst_t0 is not None:
+            bk = min(1.0, max(0.0, (now - self._burst_t0) / 0.6))
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0x38C98B), max(0.0, 0.6 * (1.0 - bk)))
+            cr.set_line_width(2.2)
+            cr.arc(cx, cy, (8.0 + 20.0 * bk) * k, 0.0, 2.0 * math.pi)
+            cr.stroke()
+
+        # Soft glow halo
+        cr.new_path()
+        glow_col = 0xFFBB2E if self._state == "paused" else (0xFF5577 if self._state == "error" else 0xFF7246)
+        glow = cairo.RadialGradient(cx, cy, 2.0, cx, cy, 22.0 * k)
+        glow.add_color_stop_rgba(0.0, *hex_rgb(glow_col), 0.42)
+        glow.add_color_stop_rgba(1.0, *hex_rgb(glow_col), 0.0)
+        cr.set_source(glow)
+        cr.arc(cx, cy, 22.0 * k, 0.0, 2.0 * math.pi)
+        cr.fill()
+
+        # DropShape body
+        cr.save()
+        scale = 1.0 + 0.035 * breath
+        cr.translate(cx, cy - 1.5 * breath)
+        cr.scale(scale, scale)
+        cr.translate(-16.0 * k, -16.0 * k)
+
+        a0 = math.atan2(7.34 - 16.0, 18.43 - 16.0)
+        a1 = math.atan2(18.43 - 16.0, 7.34 - 16.0)
+        cr.new_path()
+        cr.move_to(3.0 * k, 3.0 * k)
+        cr.line_to(18.43 * k, 7.34 * k)
+        cr.arc(16.0 * k, 16.0 * k, 9.0 * k, a0, a1)
+        cr.close_path()
+
+        grad = cairo.LinearGradient(3.0 * k, 3.0 * k, 25.0 * k, 25.0 * k)
+        if self._state == "paused":
+            grad.add_color_stop_rgb(0.0, *hex_rgb(0xFFD060))
+            grad.add_color_stop_rgb(1.0, *hex_rgb(0xE8A010))
+        elif self._state == "error":
+            grad.add_color_stop_rgb(0.0, *hex_rgb(0xFF7A94))
+            grad.add_color_stop_rgb(1.0, *hex_rgb(0xE3365A))
+        else:
+            grad.add_color_stop_rgb(0.0, *hex_rgb(0xFF9C73))
+            grad.add_color_stop_rgb(0.5, *hex_rgb(0xFF7246))
+            grad.add_color_stop_rgb(1.0, *hex_rgb(0xF0582B))
+        cr.set_source(grad)
+        cr.fill_preserve()
+
+        # White rim
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+        cr.set_line_width(1.8)
+        cr.stroke()
+
+        # Specular highlight
+        cr.save()
+        cr.translate(12.5 * k, 12.5 * k)
+        cr.rotate(-math.pi / 4.0)
+        cr.scale(4.2 * k, 2.7 * k)
+        cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * math.pi)
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.35)
+        cr.fill()
+        cr.restore()
+
+        # State inner glyph
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.96)
+        if self._state == "paused":
+            cr.rectangle(13.0 * k, 12.5 * k, 2.2 * k, 7.0 * k)
+            cr.rectangle(16.8 * k, 12.5 * k, 2.2 * k, 7.0 * k)
+            cr.fill()
+        elif self._state == "done":
+            cr.set_line_width(2.0)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            cr.move_to(12.4 * k, 16.0 * k)
+            cr.line_to(15.0 * k, 18.6 * k)
+            cr.line_to(19.6 * k, 13.4 * k)
+            cr.stroke()
+        elif self._state == "error":
+            cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+            cr.set_font_size(11.0 * k)
+            cr.move_to(14.0 * k, 19.6 * k)
+            cr.show_text("!")
+        cr.restore()
+
+    def _draw_speech_pill(self, cr: cairo.Context, tip_x: float, tip_y: float, text: str, t: float) -> None:
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        cr.set_font_size(12.5)
+        clipped = text if len(text) <= 44 else text[:43] + "…"
+        ext = cr.text_extents(clipped)
+        wave_w = 24.0 if self._state == "listening" else 14.0
+        pad_x = 12.0
+        pill_w = pad_x * 2 + wave_w + ext.width + 6.0
+        pill_h = 32.0
+
+        # Place right of buddy, flipping left near screen right edge
+        px = tip_x + 36.0
+        if px + pill_w > self._width - 16:
+            px = max(12.0, tip_x - pill_w - 14.0)
+        py = max(12.0, min(self._height - pill_h - 12.0, tip_y + 2.0))
+
+        # Soft drop shadow
+        _rounded_rect(cr, px, py + 3.0, pill_w, pill_h, 16.0)
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.35)
+        cr.fill()
+
+        # Dark frosted surface (#1D1F26)
+        _rounded_rect(cr, px, py, pill_w, pill_h, 16.0)
+        cr.set_source_rgba(*hex_rgb(0x1D1F26), 0.94)
+        cr.fill_preserve()
+        border_col = 0xFF7246 if self._state == "listening" else 0xFFFFFF
+        border_alpha = 0.72 if self._state == "listening" else 0.16
+        cr.set_source_rgba(*hex_rgb(border_col), border_alpha)
+        cr.set_line_width(1.2)
+        cr.stroke()
+
+        # Left indicator: animated waveform bars when listening, or Canopy dot
+        ix = px + pad_x
+        mid_y = py + pill_h / 2.0
+        if self._state == "listening":
+            for i in range(5):
+                amp = 3.5 + (6.5 + self._mic_smooth * 7.0) * abs(math.sin(t * 7.0 + i * 1.1))
+                cr.set_source_rgb(*hex_rgb(0xFF7246))
+                _rounded_rect(cr, ix + i * 4.2, mid_y - amp / 2.0, 2.4, amp, 1.2)
+                cr.fill()
+        else:
+            cr.set_source_rgb(*hex_rgb(0xFF7246))
+            cr.arc(ix + 4.0, mid_y, 3.6, 0.0, 2.0 * math.pi)
+            cr.fill()
+
+        # Crisp white text
+        cr.set_source_rgba(*hex_rgb(0xF3F4F7), 0.98)
+        cr.move_to(px + pad_x + wave_w + 2.0, mid_y + 4.5)
+        cr.show_text(clipped)
+
+    def _draw_guide_items(self, cr: cairo.Context) -> None:
+        cr.select_font_face("Sans", cairo.FONT_SLANT_NORMAL, cairo.FONT_WEIGHT_BOLD)
+        for item in self._draw_items:
+            kind = item.get("kind")
+            col = item.get("color") or [255, 114, 70]
+            r, g, b = col[0] / 255.0, col[1] / 255.0, col[2] / 255.0
+            lw = max(2.0, float(item.get("width", 3)))
+
+            if kind == "box":
+                x, y, w, h = float(item["x"]), float(item["y"]), float(item["w"]), float(item["h"])
+                _rounded_rect(cr, x, y, w, h, 8.0)
+                if item.get("fill"):
+                    cr.set_source_rgba(r, g, b, 0.16)
+                    cr.fill_preserve()
+                cr.set_source_rgba(r, g, b, 0.95)
+                cr.set_line_width(lw)
+                cr.stroke()
+                if item.get("label"):
+                    self._draw_tag(cr, x, max(8.0, y - 26.0), str(item["label"]), (r, g, b))
+
+            elif kind == "circle":
+                cx, cy, rad = float(item["cx"]), float(item["cy"]), float(item["r"])
+                cr.new_path()
+                cr.arc(cx, cy, rad, 0.0, 2.0 * math.pi)
+                cr.set_source_rgba(r, g, b, 0.12)
+                cr.fill_preserve()
+                cr.set_source_rgba(r, g, b, 0.95)
+                cr.set_line_width(lw)
+                cr.stroke()
+                if item.get("label"):
+                    self._draw_tag(cr, cx - rad, max(8.0, cy - rad - 26.0), str(item["label"]), (r, g, b))
+
+            elif kind == "ellipse":
+                x, y, w, h = float(item["x"]), float(item["y"]), float(item["w"]), float(item["h"])
+                cr.save()
+                cr.new_path()
+                cr.translate(x + w / 2.0, y + h / 2.0)
+                cr.scale(max(1.0, w / 2.0), max(1.0, h / 2.0))
+                cr.arc(0.0, 0.0, 1.0, 0.0, 2.0 * math.pi)
+                cr.restore()
+                cr.set_source_rgba(r, g, b, 0.95)
+                cr.set_line_width(lw)
+                cr.stroke()
+
+            elif kind in ("line", "arrow"):
+                x1, y1, x2, y2 = float(item["x1"]), float(item["y1"]), float(item["x2"]), float(item["y2"])
+                cr.set_source_rgba(r, g, b, 0.95)
+                cr.set_line_width(lw)
+                cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                cr.move_to(x1, y1)
+                cr.line_to(x2, y2)
+                cr.stroke()
+                if kind == "arrow":
+                    ang = math.atan2(y2 - y1, x2 - x1)
+                    hl = 13.0
+                    cr.move_to(x2, y2)
+                    cr.line_to(x2 - hl * math.cos(ang - 0.45), y2 - hl * math.sin(ang - 0.45))
+                    cr.line_to(x2 - hl * math.cos(ang + 0.45), y2 - hl * math.sin(ang + 0.45))
+                    cr.close_path()
+                    cr.fill()
+                if item.get("label"):
+                    self._draw_tag(cr, (x1 + x2) / 2.0, (y1 + y2) / 2.0 - 24.0, str(item["label"]), (r, g, b))
+
+            elif kind == "stroke":
+                pts = item.get("points") or []
+                if len(pts) >= 2:
+                    marker = bool(item.get("marker"))
+                    cr.set_source_rgba(r, g, b, 0.35 if marker else 0.95)
+                    cr.set_line_width(14.0 if marker else lw)
+                    cr.set_line_cap(cairo.LINE_CAP_ROUND)
+                    cr.set_line_join(cairo.LINE_JOIN_ROUND)
+                    cr.move_to(float(pts[0][0]), float(pts[0][1]))
+                    for p in pts[1:]:
+                        cr.line_to(float(p[0]), float(p[1]))
+                    cr.stroke()
+
+            elif kind == "step":
+                sx, sy, n = float(item["x"]), float(item["y"]), int(item["n"])
+                cr.new_path()
+                cr.arc(sx, sy, 13.0, 0.0, 2.0 * math.pi)
+                cr.set_source_rgba(r, g, b, 0.98)
+                cr.fill_preserve()
+                cr.set_source_rgba(1.0, 1.0, 1.0, 0.95)
+                cr.set_line_width(1.6)
+                cr.stroke()
+                cr.set_font_size(12.0)
+                num = str(n)
+                ext = cr.text_extents(num)
+                cr.set_source_rgb(1.0, 1.0, 1.0)
+                cr.move_to(sx - ext.width / 2.0 - ext.x_bearing, sy + ext.height / 2.0)
+                cr.show_text(num)
+                if item.get("label"):
+                    self._draw_tag(cr, sx + 18.0, sy - 11.0, str(item["label"]), (r, g, b))
+
+            elif kind == "label":
+                self._draw_tag(cr, float(item["x"]), float(item["y"]), str(item.get("text", "")), (r, g, b))
+
+            elif kind == "card":
+                cx, cy = float(item["x"]), float(item["y"])
+                lines = str(item.get("text", "")).splitlines()[:16] or [""]
+                cr.set_font_size(12.5)
+                max_w = max(cr.text_extents(ln[:64]).width for ln in lines)
+                cw = min(440.0, max(180.0, max_w + 28.0))
+                ch = len(lines) * 18.0 + 24.0
+                _rounded_rect(cr, cx, cy, cw, ch, 12.0)
+                cr.set_source_rgba(*hex_rgb(0x1D1F26), 0.95)
+                cr.fill_preserve()
+                cr.set_source_rgba(r, g, b, 0.85)
+                cr.set_line_width(1.5)
+                cr.stroke()
+                cr.set_source_rgb(*hex_rgb(0xF3F4F7))
+                for idx, ln in enumerate(lines):
+                    cr.move_to(cx + 14.0, cy + 24.0 + idx * 18.0)
+                    cr.show_text(ln[:64])
+
+    def _draw_tag(self, cr: cairo.Context, x: float, y: float, text: str, rgb: tuple[float, float, float]) -> None:
+        cr.set_font_size(12.0)
+        clipped = text[:56]
+        ext = cr.text_extents(clipped)
+        w = ext.width + 16.0
+        h = 22.0
+        _rounded_rect(cr, x, y, w, h, 7.0)
+        cr.set_source_rgba(*hex_rgb(0x1D1F26), 0.94)
+        cr.fill_preserve()
+        cr.set_source_rgba(rgb[0], rgb[1], rgb[2], 0.9)
+        cr.set_line_width(1.2)
+        cr.stroke()
+        cr.set_source_rgb(*hex_rgb(0xF3F4F7))
+        cr.move_to(x + 8.0, y + 15.5)
+        cr.show_text(clipped)
+
+
 def main() -> None:
     provider = Gtk.CssProvider()
     provider.load_from_data(CSS)
@@ -1816,6 +2355,23 @@ def main() -> None:
     win = FreefallWindow()
     win.show_all()
 
+    screen = Gdk.Screen.get_default()
+    overlay: FreefallOverlay | None = None
+    if (screen is not None and screen.is_composited() and screen.get_rgba_visual() is not None) or (
+        os.environ.get("FREEFALL_FORCE_OVERLAY") == "1"
+    ):
+        overlay = FreefallOverlay()
+
+    def dispatch(msg: dict) -> bool:
+        kind = str(msg.get("type", ""))
+        if kind.startswith("overlay_"):
+            if overlay is not None:
+                overlay.apply_message(msg)
+            return False
+        if kind == "quit" and overlay is not None:
+            overlay.hide()
+        return win.apply_message(msg)
+
     def reader() -> None:
         for line in sys.stdin:
             line = line.strip()
@@ -1825,7 +2381,7 @@ def main() -> None:
                 msg = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            GLib.idle_add(win.apply_message, msg)
+            GLib.idle_add(dispatch, msg)
         GLib.idle_add(Gtk.main_quit)
 
     t = threading.Thread(target=reader, daemon=True)

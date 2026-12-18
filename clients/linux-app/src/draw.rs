@@ -583,6 +583,68 @@ impl DrawBridge {
         }
     }
 
+    /// Serialize active drawings for the transparent Cairo overlay window.
+    pub fn snapshot_json(&self, now: Instant) -> serde_json::Value {
+        let items: Vec<serde_json::Value> = self
+            .snapshot(now)
+            .into_iter()
+            .map(|item| {
+                let color = [item.color.0, item.color.1, item.color.2];
+                let mut obj = match item.shape {
+                    DrawShape::Box { rect, fill, label } => serde_json::json!({
+                        "kind": "box",
+                        "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h,
+                        "fill": fill, "label": label,
+                    }),
+                    DrawShape::Circle { cx, cy, r, label } => serde_json::json!({
+                        "kind": "circle", "cx": cx, "cy": cy, "r": r, "label": label,
+                    }),
+                    DrawShape::Ellipse { rect, label } => serde_json::json!({
+                        "kind": "ellipse",
+                        "x": rect.x, "y": rect.y, "w": rect.w, "h": rect.h,
+                        "label": label,
+                    }),
+                    DrawShape::Line { x1, y1, x2, y2 } => serde_json::json!({
+                        "kind": "line", "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                    }),
+                    DrawShape::Arrow {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        straight,
+                        label,
+                    } => serde_json::json!({
+                        "kind": "arrow", "x1": x1, "y1": y1, "x2": x2, "y2": y2,
+                        "straight": straight, "label": label,
+                    }),
+                    DrawShape::Stroke { points, marker } => serde_json::json!({
+                        "kind": "stroke", "points": points, "marker": marker,
+                    }),
+                    DrawShape::Step { n, x, y, label } => serde_json::json!({
+                        "kind": "step", "n": n, "x": x, "y": y, "label": label,
+                    }),
+                    DrawShape::Label { x, y, text } => serde_json::json!({
+                        "kind": "label", "x": x, "y": y, "text": text,
+                    }),
+                    DrawShape::Card { x, y, text, answer } => serde_json::json!({
+                        "kind": "card", "x": x, "y": y, "text": text, "answer": answer,
+                    }),
+                };
+                if let Some(m) = obj.as_object_mut() {
+                    m.insert("color".into(), serde_json::json!(color));
+                    m.insert("width".into(), serde_json::json!(item.width));
+                    m.insert("keep".into(), serde_json::json!(item.keep));
+                }
+                obj
+            })
+            .collect();
+        serde_json::json!({
+            "type": "overlay_draw",
+            "items": items,
+        })
+    }
+
     /// Build [`DrawHooks`] for `RunHooks::draw` inside the worker thread.
     pub fn hooks(&self) -> DrawHooks {
         let board_h = self.board.clone();
