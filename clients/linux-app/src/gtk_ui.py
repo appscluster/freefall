@@ -35,8 +35,16 @@ window {
     background-color: #1D1F26;
     color: #F3F4F7;
 }
-.ff-popover {
+.ff-popover-shell {
     background-color: #1D1F26;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 14px;
+}
+.ff-stop-dot {
+    color: #FF5577;
+}
+.ff-popover {
+    background-color: transparent;
 }
 .ff-headline {
     font-size: 13.5px;
@@ -103,16 +111,16 @@ window {
     color: #F3F4F7;
 }
 
-/* Ask field container (40px rounded sunken surface, Canopy focus border) */
+/* Ask field container (42px rounded sunken surface, subtle hairline border like macOS) */
 .ff-ask-box {
     background-color: #15171C;
-    border: 1px solid rgba(255, 255, 255, 0.10);
-    border-radius: 8px;
-    padding: 4px 8px 4px 6px;
-    min-height: 32px;
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 10px;
+    padding: 5px 8px 5px 6px;
+    min-height: 34px;
 }
 .ff-ask-box-focused {
-    border: 1.5px solid rgba(255, 114, 70, 0.65);
+    border: 1px solid rgba(255, 255, 255, 0.24);
 }
 .ff-ask-entry {
     background-color: transparent;
@@ -121,7 +129,7 @@ window {
     box-shadow: none;
     color: #F3F4F7;
     caret-color: #FF7246;
-    font-size: 12.5px;
+    font-size: 13px;
     padding: 0 4px;
     min-height: 28px;
 }
@@ -165,52 +173,53 @@ window {
     opacity: 1.0;
 }
 
-/* Keycap pill */
+/* Keycap pill inside right side of Ask box */
 .ff-keycap {
-    background-color: #15171C;
-    border: 1px solid rgba(255, 255, 255, 0.15);
+    background-color: #1D1F26;
+    border: 1px solid rgba(255, 255, 255, 0.14);
     border-radius: 6px;
-    padding: 1px 6px;
+    padding: 2px 7px;
     font-family: monospace;
     font-size: 10.5px;
-    font-weight: 600;
-    color: #F3F4F7;
+    font-weight: 500;
+    color: #A4A9B5;
 }
 
-/* Segmented Mode control (4 pills inside sunken tray) */
+/* Segmented Mode control (subtle elevated charcoal active pill matching macOS) */
 .ff-seg-tray {
     background-color: #15171C;
-    border: 1px solid rgba(255, 255, 255, 0.08);
-    border-radius: 8px;
-    padding: 2px;
+    border: 1px solid rgba(255, 255, 255, 0.07);
+    border-radius: 9px;
+    padding: 3px;
 }
 .ff-seg-btn {
     background-color: transparent;
     background-image: none;
     border: none;
-    border-radius: 6px;
-    color: #A4A9B5;
-    padding: 4px 6px;
-    font-size: 11.5px;
-    font-weight: 600;
+    border-radius: 7px;
+    color: #8C919C;
+    padding: 5px 6px;
+    font-size: 12px;
+    font-weight: 500;
     box-shadow: none;
     min-height: 24px;
 }
 .ff-seg-btn:hover {
-    color: #F3F4F7;
-    background-color: rgba(255, 255, 255, 0.05);
+    color: #D4D7DF;
+    background-color: rgba(255, 255, 255, 0.04);
 }
 .ff-seg-btn:checked {
-    background-color: #FF6233;
-    color: #FFFFFF;
+    background-color: #262934;
+    color: #F3F4F7;
+    font-weight: 600;
 }
 .ff-seg-btn:disabled, .ff-seg-btn:disabled label {
-    color: #828896;
+    color: #6D7380;
     opacity: 1.0;
 }
 .ff-seg-btn:checked:disabled, .ff-seg-btn:checked:disabled label {
-    background-color: rgba(255, 98, 51, 0.65);
-    color: #FFFFFF;
+    background-color: #232630;
+    color: #E2E5EC;
     opacity: 1.0;
 }
 
@@ -594,15 +603,79 @@ class MicGlyph(Gtk.DrawingArea):
         return False
 
 
+class StepGlyph(Gtk.DrawingArea):
+    """Exact Freefall timeline step glyph matching assets/freefall-app-popover-dark.png."""
+
+    def __init__(self, status: str = "done", size: int = 16) -> None:
+        super().__init__()
+        self._status = status
+        self._size = size
+        self.set_size_request(size, size)
+        self.set_valign(Gtk.Align.CENTER)
+        self.connect("draw", self._on_draw)
+
+    def _on_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        s = float(self._size)
+        c = s / 2.0
+        r = s / 2.0 - 1.4
+        cr.set_antialias(cairo.ANTIALIAS_BEST)
+        st = self._status
+        if st == "done":
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF7246), 0.18)
+            cr.arc(c, c, r, 0.0, 2.0 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(*hex_rgb(0xFF7246))
+            cr.set_line_width(1.6)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.set_line_join(cairo.LINE_JOIN_ROUND)
+            cr.move_to(c - 3.2, c + 0.2)
+            cr.line_to(c - 0.8, c + 2.6)
+            cr.line_to(c + 3.4, c - 2.4)
+            cr.stroke()
+        elif st in ("active", "waiting"):
+            cr.new_path()
+            cr.set_source_rgb(*hex_rgb(0xFFBB2E))
+            cr.set_line_width(2.0)
+            cr.arc(c, c, r - 0.5, 0.0, 2.0 * math.pi)
+            cr.stroke()
+        elif st == "failed":
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0xFF5577), 0.18)
+            cr.arc(c, c, r, 0.0, 2.0 * math.pi)
+            cr.fill()
+            cr.set_source_rgb(*hex_rgb(0xFF5577))
+            cr.set_line_width(1.6)
+            cr.set_line_cap(cairo.LINE_CAP_ROUND)
+            cr.move_to(c - 2.6, c - 2.6)
+            cr.line_to(c + 2.6, c + 2.6)
+            cr.move_to(c + 2.6, c - 2.6)
+            cr.line_to(c - 2.6, c + 2.6)
+            cr.stroke()
+        else:
+            cr.new_path()
+            cr.set_source_rgba(*hex_rgb(0x6D7380), 0.75)
+            cr.set_line_width(1.4)
+            cr.arc(c, c, r - 0.5, 0.0, 2.0 * math.pi)
+            cr.stroke()
+        return False
+
+
 class FreefallWindow(Gtk.Window):
     def __init__(self) -> None:
         super().__init__(title="Freefall")
-        self.set_default_size(376, 460)
-        self.set_size_request(376, -1)
+        screen = self.get_screen()
+        if screen is not None and screen.is_composited() and screen.get_rgba_visual() is not None:
+            self.set_visual(screen.get_rgba_visual())
+            self.set_app_paintable(True)
+            self.set_decorated(False)
+        self.set_default_size(364, 300)
+        self.set_size_request(364, -1)
         self.set_resizable(False)
         self.set_position(Gtk.WindowPosition.CENTER)
         self.set_type_hint(Gdk.WindowTypeHint.DIALOG)
         self.get_style_context().add_class("ff-popover")
+        self.connect("draw", self._on_window_draw)
 
         self._updating = False
         self._tray_registered = False
@@ -628,6 +701,7 @@ class FreefallWindow(Gtk.Window):
         self.connect("key-press-event", self._on_key_press)
 
         root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root.get_style_context().add_class("ff-popover-shell")
         self.add(root)
 
         self.stack = Gtk.Stack()
@@ -660,7 +734,10 @@ class FreefallWindow(Gtk.Window):
         top.set_margin_bottom(10)
         outer.pack_start(top, False, False, 0)
 
-        # 1. Header: DropMark + "Freefall" ... [status dot] Ready [⚙]
+        # 1. Header (draggable frameless bar): DropMark + "Freefall" ... [status dot] Ready [⚙]
+        hdr_ev = Gtk.EventBox()
+        hdr_ev.set_visible_window(False)
+        hdr_ev.connect("button-press-event", self._on_header_drag)
         hdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         hdr.set_margin_bottom(10)
         hdr.pack_start(DropMark(18), False, False, 0)
@@ -682,7 +759,8 @@ class FreefallWindow(Gtk.Window):
         status_box.pack_start(self.status_dot, False, False, 0)
         status_box.pack_start(self.status_lbl, False, False, 0)
         hdr.pack_end(status_box, False, False, 4)
-        top.pack_start(hdr, False, False, 0)
+        hdr_ev.add(hdr)
+        top.pack_start(hdr_ev, False, False, 0)
 
         # 2. Brain unreachable warning row (hidden when connected)
         self.brain_problem_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -735,25 +813,14 @@ class FreefallWindow(Gtk.Window):
         self.ask_entry.connect("focus-in-event", self._on_ask_focus_in)
         self.ask_entry.connect("focus-out-event", self._on_ask_focus_out)
         self.ask_box.pack_start(self.ask_entry, True, True, 0)
-        top.pack_start(self.ask_box, False, False, 0)
 
-        # 5. Talk hint row: Hold [Ctrl+Space] to talk from any app   Instant: "scroll down"
-        hint_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
-        hint_row.set_margin_top(6)
-        h1 = Gtk.Label(label="Hold")
-        h1.get_style_context().add_class("ff-caption")
-        self.keycap_lbl = Gtk.Label(label="Ctrl+Space")
+        # Keycap pill inside the right side of the Ask box (exact match to assets/freefall-app-popover-dark.png)
+        self.keycap_lbl = Gtk.Label(label="^Space")
+        self.keycap_lbl.set_valign(Gtk.Align.CENTER)
         self.keycap_lbl.get_style_context().add_class("ff-keycap")
-        h2 = Gtk.Label(label="to talk")
-        h2.get_style_context().add_class("ff-caption")
-        h3 = Gtk.Label(label='Instant: "scroll down"')
-        h3.get_style_context().add_class("ff-ink3")
-        h3.set_ellipsize(Pango.EllipsizeMode.END)
-        hint_row.pack_start(h1, False, False, 0)
-        hint_row.pack_start(self.keycap_lbl, False, False, 0)
-        hint_row.pack_start(h2, False, False, 0)
-        hint_row.pack_end(h3, False, False, 0)
-        top.pack_start(hint_row, False, False, 0)
+        self.keycap_lbl.set_tooltip_text("Hold Ctrl+Space from any app to talk")
+        self.ask_box.pack_end(self.keycap_lbl, False, False, 0)
+        top.pack_start(self.ask_box, False, False, 0)
 
         # 6. Live mode toggle row
         live_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -821,10 +888,10 @@ class FreefallWindow(Gtk.Window):
         top.pack_start(self.private_row, False, False, 0)
         self.private_row.set_no_show_all(True)
 
-        # Scrollable middle activity area (Confirm / Answer / Now / Recent)
+        # Scrollable middle activity area (compact natural height, no empty void)
         scroll = Gtk.ScrolledWindow()
         scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_min_content_height(150)
+        scroll.set_propagate_natural_height(True)
         scroll.set_max_content_height(320)
         outer.pack_start(scroll, True, True, 0)
 
@@ -972,7 +1039,14 @@ class FreefallWindow(Gtk.Window):
         self.now_elapsed.get_style_context().add_class("ff-mono")
         n_top.pack_start(self.now_elapsed, False, False, 0)
 
-        stop_btn = Gtk.Button(label="■ Stop")
+        stop_btn = Gtk.Button()
+        stop_inner = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=5)
+        stop_sq = Gtk.Label(label="■")
+        stop_sq.get_style_context().add_class("ff-stop-dot")
+        stop_txt = Gtk.Label(label="Stop")
+        stop_inner.pack_start(stop_sq, False, False, 0)
+        stop_inner.pack_start(stop_txt, False, False, 0)
+        stop_btn.add(stop_inner)
         stop_btn.get_style_context().add_class("ff-stop-capsule")
         stop_btn.connect("clicked", lambda _b: send_event({"type": "stop"}))
         set_pointer_cursor(stop_btn)
@@ -1332,6 +1406,20 @@ class FreefallWindow(Gtk.Window):
 
     # --------------------------------------------------------- Events
 
+    def _on_window_draw(self, _w: Gtk.Widget, cr: cairo.Context) -> bool:
+        if self.get_app_paintable():
+            cr.set_operator(cairo.OPERATOR_SOURCE)
+            cr.set_source_rgba(0.0, 0.0, 0.0, 0.0)
+            cr.paint()
+            cr.set_operator(cairo.OPERATOR_OVER)
+        return False
+
+    def _on_header_drag(self, _w: Gtk.Widget, ev: Gdk.EventButton) -> bool:
+        if ev.button == 1:
+            self.begin_move_drag(ev.button, int(ev.x_root), int(ev.y_root), ev.time)
+            return True
+        return False
+
     def _on_ask_focus_in(self, _w: Gtk.Widget, _ev: Gdk.Event) -> bool:
         self.ask_box.get_style_context().add_class("ff-ask-box-focused")
         return False
@@ -1613,7 +1701,8 @@ class FreefallWindow(Gtk.Window):
                 mctx.add_class("ff-mic-btn")
                 self.mic_btn.set_tooltip_text(f"Talk: click or hold {msg.get('ptt_shortcut', 'Ctrl+Space')}")
             self.mic_btn.set_sensitive(not self._active or self._listening)
-            self.keycap_lbl.set_text(msg.get("ptt_shortcut", "Ctrl+Space"))
+            shortcut = msg.get("ptt_shortcut", "Ctrl+Space")
+            self.keycap_lbl.set_text("^Space" if shortcut == "Ctrl+Space" else shortcut)
 
             # Live toggle
             self.live_switch.set_active(self._live_on)
@@ -1736,7 +1825,7 @@ class FreefallWindow(Gtk.Window):
             self.now_steps_box.remove(child)
         if not steps:
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.pack_start(DotIndicator(7, 0xFF7246), False, False, 0)
+            row.pack_start(StepGlyph("active", 16), False, False, 0)
             lbl = Gtk.Label(label="Watching screen & thinking...")
             lbl.set_xalign(0.0)
             lbl.get_style_context().add_class("ff-callout")
@@ -1744,14 +1833,13 @@ class FreefallWindow(Gtk.Window):
             self.now_steps_box.pack_start(row, False, False, 0)
             return
         for s in steps[-6:]:
-            st = s.get("status", "active")
-            color = 0x38C98B if st == "done" else (0xFF5577 if st == "failed" else 0xFF7246)
+            st = str(s.get("status", "active"))
             row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-            row.pack_start(DotIndicator(7, color), False, False, 0)
+            row.pack_start(StepGlyph(st, 16), False, False, 0)
             lbl = Gtk.Label(label=str(s.get("text", "")))
             lbl.set_xalign(0.0)
             lbl.set_ellipsize(Pango.EllipsizeMode.END)
-            lbl.get_style_context().add_class("ff-body" if st == "active" else "ff-callout")
+            lbl.get_style_context().add_class("ff-headline" if st == "active" else "ff-body")
             row.pack_start(lbl, True, True, 0)
             dur = int(s.get("duration_ms") or 0)
             if dur > 0:
@@ -1990,6 +2078,8 @@ class FreefallOverlay(Gtk.Window):
             return True
         if not self._show_buddy:
             return False
+        if self._follow_cursor:
+            return True
         if self._state != "idle":
             return True
         if self._flight is not None or self._trail:
@@ -2109,12 +2199,15 @@ class FreefallOverlay(Gtk.Window):
             cr.arc(rx, ry, 2.8, 0.0, 2.0 * math.pi)
             cr.fill()
 
-        # 4. Drop Buddy + Speech Pill
-        if self._show_buddy and (self._state != "idle" or self._flight or self._ripple or self._burst_t0):
+        # 4. Drop Buddy + Status/Speech Pill (visible even when idle if follow_cursor is on, matching assets/freefall-app-states-dark.png)
+        if self._show_buddy and (
+            self._follow_cursor or self._state != "idle" or self._flight or self._ripple or self._burst_t0
+        ):
             breath = math.sin(t * 2.0 * math.pi / 3.6)
             self._draw_buddy(cr, self._x, self._y, t, breath, now)
-            if self._pill_text:
-                self._draw_speech_pill(cr, self._x, self._y, self._pill_text, t)
+            if self._state != "idle" or self._pill_text:
+                pill = self._pill_text or self._state.capitalize()
+                self._draw_speech_pill(cr, self._x, self._y, pill, t)
 
         return False
 
