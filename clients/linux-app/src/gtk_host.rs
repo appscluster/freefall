@@ -196,6 +196,7 @@ pub struct GtkHost {
     child: Child,
     stdin: ChildStdin,
     rx: Receiver<GtkEvent>,
+    script_path: Option<std::path::PathBuf>,
 }
 
 impl GtkHost {
@@ -219,13 +220,31 @@ impl GtkHost {
             return Err("PyGObject GTK3 (python3-gi + gir1.2-gtk-3.0) is not available".into());
         }
 
+        // Write embedded UI script to a private 0600 runtime file so Linux's
+        // 128 KiB per-argument MAX_ARG_STRLEN limit is never exceeded.
+        let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(std::env::temp_dir);
+        let script_path = base_dir.join(format!("freefall-gtk-ui-{}.py", std::process::id()));
+        std::fs::write(&script_path, GTK_SCRIPT.as_bytes())
+            .map_err(|e| format!("failed to stage GTK3 UI script {}: {e}", script_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o600));
+        }
+
         let mut child = Command::new(python)
-            .args(["-u", "-c", GTK_SCRIPT])
+            .arg("-u")
+            .arg(&script_path)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
             .spawn()
-            .map_err(|e| format!("failed to spawn GTK3 UI: {e}"))?;
+            .map_err(|e| {
+                let _ = std::fs::remove_file(&script_path);
+                format!("failed to spawn GTK3 UI: {e}")
+            })?;
 
         let stdin = child.stdin.take().ok_or("missing GTK3 child stdin")?;
         let stdout = child.stdout.take().ok_or("missing GTK3 child stdout")?;
@@ -251,7 +270,12 @@ impl GtkHost {
             })
             .map_err(|e| format!("failed to spawn GTK3 IPC reader: {e}"))?;
 
-        Ok(Self { child, stdin, rx })
+        Ok(Self {
+            child,
+            stdin,
+            rx,
+            script_path: Some(script_path),
+        })
     }
 
     pub fn poll_events(&self) -> Vec<GtkEvent> {
@@ -348,6 +372,9 @@ impl GtkHost {
         let _ = self.stdin.flush();
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some(p) = self.script_path.take() {
+            let _ = std::fs::remove_file(p);
+        }
     }
 }
 
