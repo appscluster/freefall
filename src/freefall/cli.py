@@ -268,9 +268,42 @@ def _perm_checks_macos() -> list[tuple[str, str, str]]:
     return rows
 
 
+def _mic_check_sounddevice() -> tuple[str, str, str]:
+    try:
+        import sounddevice
+    except ImportError:
+        return ("Microphone", "not checked", "--voice needs pip install 'freefall[voice]'")
+    except Exception:  # PortAudio missing or broken; doctor must still finish.
+        return ("Microphone", "unavailable", "--voice could not load PortAudio")
+    try:
+        # Query the same format as mic_chunks without starting a recording.
+        _call_with_timeout(
+            lambda: sounddevice.check_input_settings(samplerate=16000, channels=1, dtype="int16"),
+            _MIC_QUERY_TIMEOUT_S,
+        )
+    except TimeoutError:
+        return (
+            "Microphone",
+            "unverified",
+            f"--voice: the default input did not answer the 16 kHz mono PCM16 query"
+            f" within {_MIC_QUERY_TIMEOUT_S:g} s (audio driver stuck?)",
+        )
+    except Exception:
+        return ("Microphone", "unavailable", "--voice needs a default input supporting 16 kHz mono PCM16")
+    return ("Microphone", "ok", "--voice (default input supports 16 kHz mono PCM16)")
+
+
+def _perm_checks_linux() -> list[tuple[str, str, str]]:
+    from . import linux_status
+
+    return linux_status.checks(mic_row=_mic_check_sounddevice())
+
+
 def _perm_checks() -> list[tuple[str, str, str]]:
     if sys.platform == "win32":
         return _perm_checks_windows()
+    if sys.platform.startswith("linux"):
+        return _perm_checks_linux()
     return _perm_checks_macos()
 
 
@@ -540,7 +573,9 @@ def all_good_line(has_app: bool, terminal_ready: bool) -> str:
 
 def terminal_permission_fixes(perms: list[tuple[str, str, str]], host_app: str) -> list[str]:
     """Fixes for the permissions of the app that runs this terminal."""
-    fixes: list[str] = []
+    from . import linux_status
+
+    fixes: list[str] = linux_status.fixes(perms)
     for name, status, _why in perms:
         if name == "Microphone":
             if status == "DENIED":
@@ -573,6 +608,13 @@ def _model_fixes(
         fixes.append(
             "No model is reachable. Set $env:OPENROUTER_API_KEY in PowerShell or start Ollama. "
             "For an offline demo run freefall run --provider fake:demo --text hi"
+        )
+    elif not usable and sys.platform.startswith("linux"):
+        fixes.append(
+            "No model is reachable: no API key in the environment and no local server running. Pick one: "
+            "export OPENROUTER_API_KEY=... (one key, many models), start Ollama (ollama serve), or "
+            "run an offline demo with `freefall serve --provider fake:demo --decider local` and "
+            "`freefall-linux --fake --mode dry-run --text hi`."
         )
     elif not usable:
         fixes.append(
@@ -764,7 +806,10 @@ def _port_open(host: str, port: int) -> bool:
 def cmd_doctor(args) -> int:
     cfg = _config_from_args(args)
     print(f"freefall {__version__} doctor\n")
-    print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
+    if sys.platform.startswith("linux"):
+        print_report("Linux desktop environment (for freefall-linux):")
+    else:
+        print_report(f"Permissions of {_host_app()}, the app that runs this terminal (only for freefall run here):")
     perms = _perm_checks()
     for name, status, why in perms:
         print_report(why, first=f"  {name:<17} {status:<14} ", rest=" " * 32)
@@ -778,7 +823,7 @@ def cmd_doctor(args) -> int:
         from .capture.displays import cursor_position, list_displays
 
         print("\nDisplays:")
-        unit = "px" if sys.platform == "win32" else "pt"
+        unit = "px" if sys.platform == "win32" or sys.platform.startswith("linux") else "pt"
         for d in list_displays():
             main = " main" if d.is_main else ""
             print(
@@ -820,11 +865,11 @@ def cmd_doctor(args) -> int:
             print_report(line.strip(), rest="  ")
     print()
     print_report(f"Configured: provider={cfg.provider} decider={cfg.decider} stt={cfg.stt}", rest="  ")
-    selection = (None, None) if sys.platform == "win32" else app_selection()
+    selection = (None, None) if sys.platform != "darwin" else app_selection()
     for line in selected_key_report(cfg, *selection):
         print_report(line, rest="  ")
     brain_up = _port_open("127.0.0.1", 8765)
-    if sys.platform == "win32":
+    if sys.platform != "darwin":
         how = "start with freefall serve"
     else:
         how = "Freefall.app starts one by itself; by hand: freefall serve"
@@ -844,7 +889,8 @@ def cmd_doctor(args) -> int:
     print_report(f"Voice (speech-to-text): {voice_line}", rest="  ")
     plan_line, plan_fix = chatgpt_plan_check(cfg)
     print_report(f"ChatGPT plan: {plan_line}", rest="  ")
-    print_report("Agent CLIs signed in on this Mac (their own status command only):")
+    host_word = "this Mac" if sys.platform == "darwin" else "this computer"
+    print_report(f"Agent CLIs signed in on {host_word} (their own status command only):")
     for line in agent_accounts_check():
         print_report(line, first="  ", rest="    ")
     keys = {v for v in KEY_ENV_FOR if cfg.api_key(v)}

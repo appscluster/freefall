@@ -52,7 +52,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 
 ### Phase 1: Linux Core Bugs & CLI Parity
 - [x] Task 1: Fix `local_platform()` and Python `win32`/`darwin` fallthroughs for Linux
-- [ ] Task 2: Implement Linux-native diagnostics in `freefall doctor`
+- [x] Task 2: Implement Linux-native diagnostics in `freefall doctor`
 - [ ] Task 3: Fix Linux multi-monitor Private-mode display selection
 - [ ] Task 4: Implement `open` command backend for Linux apps, URLs, and folders
 

@@ -35,7 +35,7 @@ def test_linux_displays_enumerate_via_mss(monkeypatch):
         {"left": 0, "top": 0, "width": 1920, "height": 1080},
         {"left": 1920, "top": 0, "width": 1920, "height": 1080},
     ]
-    monkeypatch.setattr(mss, "mss", lambda: nullcontext(SimpleNamespace(monitors=fake_monitors)))
+    monkeypatch.setattr(mss, "MSS", lambda: nullcontext(SimpleNamespace(monitors=fake_monitors)))
     found = capture_displays.list_displays()
     assert len(found) == 2
     assert found[0].display_id == 1 and found[0].is_main and found[0].width_pt == 1920.0

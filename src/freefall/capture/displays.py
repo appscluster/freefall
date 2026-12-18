@@ -51,7 +51,7 @@ def _list_displays_linux() -> list[DisplayGeometry]:
     import mss
 
     try:
-        with mss.mss() as sct:
+        with mss.MSS() as sct:
             monitors = list(sct.monitors[1:]) if len(sct.monitors) > 1 else list(sct.monitors)
     except Exception as exc:
         raise RuntimeError(

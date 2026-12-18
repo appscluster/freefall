@@ -38,14 +38,14 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Replace the macOS Quartz/System Settings fallthrough in `freefall doctor` with Linux-native environment checks: display server (`X11` vs `Wayland` + `DISPLAY`/`WAYLAND_DISPLAY`), AT-SPI bus reachability (`at-spi2-core`), `libpipewire-0.3` presence, `freefall-linux` binary availability, port check command (`ss` / `lsof`), and Linux-accurate remediation text (no `"on this Mac"` or `x-apple.systempreferences` URIs).
 
 **Acceptance criteria:**
-- [ ] `freefall doctor` on Linux reports zero `No module named 'Quartz'` errors and zero macOS System Settings links.
-- [ ] Reports session type (`x11`/`wayland`), AT-SPI bus status, `libpipewire-0.3` availability, Ollama/local servers, and API key status accurately.
-- [ ] Offline unit tests verify Linux doctor output formatting and remediation tips on mocked X11 and Wayland environments.
+- [x] `freefall doctor` on Linux reports zero `No module named 'Quartz'` errors and zero macOS System Settings links.
+- [x] Reports session type (`x11`/`wayland`), AT-SPI bus status, `libpipewire-0.3` availability, Ollama/local servers, and API key status accurately.
+- [x] Offline unit tests verify Linux doctor output formatting and remediation tips on mocked X11 and Wayland environments.
 
 **Verification:**
-- [ ] Tests pass: `.venv/bin/python -m pytest tests/test_doctor*.py`
-- [ ] Build succeeds: `.venv/bin/python -m freefall.cli doctor` exits 0 with clean Linux output
-- [ ] Manual check: Inspect `freefall doctor` output on this Ubuntu X11 session
+- [x] Tests pass: `.venv/bin/python -m pytest tests/test_doctor*.py`
+- [x] Build succeeds: `.venv/bin/python -m freefall.cli doctor` exits 0 with clean Linux output
+- [x] Manual check: Inspect `freefall doctor` output on this Ubuntu X11 session
 
 **Dependencies:** Task 1
 
