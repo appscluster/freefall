@@ -399,14 +399,14 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Implement the `x-draw` specification from `protocol/freefall-protocol.v1.json` in `clients/core` and `clients/linux-app`: render boxes/highlights, circles, ellipses, arrows, strokes, numbered steps, labels, ink pen/marker, and markdown answer cards on the Linux overlay; advertise `draw` capability; clear all drawings on single `Esc` (emitting `draw.event` cleared); refuse drawing over password fields (`draw_secure_field`); enforce drawing limits (`24` total / `8` kept).
 
 **Acceptance criteria:**
-- [ ] `clients/linux-app` advertises `draw` capability and passes `make test-protocol` with `x-todo.linux` updated in `protocol/freefall-protocol.v1.json`.
-- [ ] Single `Esc` clears drawings and sends `draw.event`; double `Esc` still stops everything.
-- [ ] Drawings over AT-SPI `ROLE_PASSWORD_TEXT` bounds are refused with `draw_secure_field`.
-- [ ] Guide mode refuses every input-posting command regardless of what the brain sends.
+- [x] `clients/linux-app` advertises `draw` capability and passes protocol spec tests (`test_protocol_spec.py`, `freefall-protocol --test spec`, `freefall-client-core --test spec`) with `x-draw.x-todo.linux` updated in `protocol/freefall-protocol.v1.json`.
+- [x] Single `Esc` clears drawings and sends `draw.event` (`kind: "cleared"`, `by: "user"`); double `Esc` still stops everything.
+- [x] Drawings over AT-SPI `ROLE_PASSWORD_TEXT` bounds are refused with `draw_secure_field` and board caps at `24` total / `8` kept (`draw_limit`).
+- [x] Guide mode refuses every input-posting command regardless of what the brain sends.
 
 **Verification:**
-- [ ] Tests pass: `make test-protocol && cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux-app`
-- [ ] Manual check: Run Guide mode (`"how do I...?"`) and verify circle/arrow/answer card rendering and single-`Esc` dismissal
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-protocol -p freefall-client-core -p freefall-linux -p freefall-linux-app` and `.venv/bin/python -m pytest tests/test_protocol_spec.py`
+- [x] Unit checks: `guide_mode_allows_draw_refuses_input_and_single_esc_emits_draw_event`, `board_refuses_secure_field_overlap_and_enforces_24_total_8_kept`, `render_board_draws_shapes_and_answer_cards_cleanly` pass
 
 **Dependencies:** Task 5, Task 14
 

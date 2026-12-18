@@ -3,6 +3,7 @@
 
 pub mod brain;
 pub mod confirm_ui;
+pub mod draw;
 pub mod overlay;
 pub mod secrets;
 pub mod settings;
@@ -18,12 +19,13 @@ use std::time::{Duration, Instant};
 use freefall_client_core::consent::Gate;
 use freefall_client_core::fakes;
 use freefall_client_core::protocol::Mode;
-use freefall_client_core::runner::{self, Args, FAKE_TARGET, RunHooks};
+use freefall_client_core::runner::{self, Args, DrawHooks, FAKE_TARGET, RunHooks};
 use freefall_client_core::safety::UserEvent;
 use freefall_client_core::session::ConfirmHandler;
 
 use crate::brain::BrainSupervisor;
 use crate::confirm_ui::ConfirmBridge;
+use crate::draw::DrawBridge;
 use crate::secrets::{MemorySecrets, SecretStore};
 use crate::settings::{AppSettings, OnboardingFlow, OnboardingStep};
 use crate::state::{AppController, provider_display_name};
@@ -120,6 +122,7 @@ struct TaskRequest {
     fake: bool,
     yes: bool,
     confirm_bridge: Option<ConfirmBridge>,
+    draw_bridge: Option<DrawBridge>,
 }
 
 fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
@@ -129,6 +132,7 @@ fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
 
     std::thread::spawn(move || {
         let confirm_handler = req.confirm_bridge.as_ref().map(ConfirmBridge::handler);
+        let draw_hooks = req.draw_bridge.as_ref().map(DrawBridge::hooks);
         let a = Args {
             brain: req.brain_url,
             text: Some(req.prompt),
@@ -161,10 +165,18 @@ fn spawn_task_worker(req: TaskRequest) -> ActiveRun {
                 consent: None,
                 owner_token: req.owner_token,
                 confirm_handler,
+                draw: draw_hooks,
             };
             runner::run_with_output(APP_CLIENT_NAME, &a, backends, hooks, &mut emit)
         } else {
-            run_real_with_cancel(&a, req.owner_token, confirm_handler, cancel_worker.clone(), &mut emit)
+            run_real_with_cancel(
+                &a,
+                req.owner_token,
+                confirm_handler,
+                draw_hooks,
+                cancel_worker.clone(),
+                &mut emit,
+            )
         };
 
         if cancel_worker.load(Ordering::SeqCst) {
@@ -188,6 +200,7 @@ fn run_real_with_cancel(
     a: &Args,
     owner_token: Option<String>,
     confirm_handler: Option<ConfirmHandler>,
+    draw: Option<DrawHooks>,
     cancel: Arc<AtomicBool>,
     output: &mut impl FnMut(String),
 ) -> Result<(), String> {
@@ -208,6 +221,7 @@ fn run_real_with_cancel(
         consent: Some(Gate::terminal(a.yes).sharing(freefall_linux::disclosure(a))),
         owner_token,
         confirm_handler: confirm_handler.or_else(runner::terminal_confirm_handler),
+        draw,
     };
     runner::run_with_output(APP_CLIENT_NAME, a, real.backends, hooks, output)
 }
@@ -311,6 +325,7 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
             fake: args.fake,
             yes: args.yes || settings.disclosure_accepted,
             confirm_bridge: None,
+            draw_bridge: Some(DrawBridge::new()),
         });
         loop {
             match run.rx.recv_timeout(Duration::from_millis(50)) {
@@ -421,6 +436,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
     popover.redraw(&ctrl, &model, &settings, &onboarding);
 
     let (confirm_bridge, confirm_rx) = ConfirmBridge::new();
+    let draw_bridge = DrawBridge::new();
     let mut confirm_pill = ConfirmPillState::default();
     let mut overlay = OverlayHost::try_create();
 
@@ -490,6 +506,9 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                 WindowEvent::Escape => {
                     if confirm_pill.deny().is_some() {
                         ctrl.push_step("Confirmation cancelled (Esc)");
+                    }
+                    if draw_bridge.clear_all().is_some() {
+                        ctrl.push_step("Cleared Guide drawings (Esc)");
                     }
                     let now = Instant::now();
                     let double = last_esc.is_some_and(|prev| now.duration_since(prev) <= Duration::from_secs(1));
@@ -594,6 +613,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                                         fake: args.fake,
                                         yes: args.yes || settings.disclosure_accepted,
                                         confirm_bridge: Some(confirm_bridge.clone()),
+                                        draw_bridge: Some(draw_bridge.clone()),
                                     }));
                                 }
                                 Err(e) => model.feedback = Some(e),
@@ -629,6 +649,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                                     fake: args.fake,
                                     yes: args.yes || settings.disclosure_accepted,
                                     confirm_bridge: Some(confirm_bridge.clone()),
+                                    draw_bridge: Some(draw_bridge.clone()),
                                 }));
                             }
                             Err(e) => model.feedback = Some(e),

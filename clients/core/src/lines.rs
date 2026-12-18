@@ -86,6 +86,13 @@ pub enum Line {
     Open {
         target: String,
     },
+    /// On-screen drawing (`x-draw` in protocol/freefall-protocol.v1.json):
+    /// shapes, ink and written answer cards. Never posts OS input; allowed in
+    /// every mode including Guide.
+    Draw {
+        verb: String,
+        raw: String,
+    },
     /// say, done, note, task, inspect, point: nothing is posted.
     NoInput {
         verb: String,
@@ -114,7 +121,7 @@ impl Line {
         }
     }
     pub fn posts_input(&self) -> bool {
-        !matches!(self, Line::NoInput { .. } | Line::Wait { .. })
+        !matches!(self, Line::NoInput { .. } | Line::Wait { .. } | Line::Draw { .. })
     }
 }
 
@@ -335,6 +342,11 @@ pub fn parse(line: &str) -> Result<Line, String> {
             }
             Line::Open { target }
         }
+        "box" | "highlight" | "circle" | "ellipse" | "line" | "arrow" | "stroke" | "step" | "label" | "card"
+        | "text" | "pen" | "marker" | "erase" | "clear" | "answer" => Line::Draw {
+            verb: verb.into(),
+            raw: line.into(),
+        },
         "inspect" | "say" | "done" | "note" | "task" | "point" => Line::NoInput { verb: verb.into() },
         "" => return Err("empty line".into()),
         other => return Err(format!("unknown verb {other}")),

@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -40,6 +40,8 @@ pub struct ClientConfig {
     pub live_capable: bool,
     /// Advertise the `voice.out` capability (playing PCM16 24 kHz agent voice).
     pub voice_out_capable: bool,
+    /// Advertise the `draw` capability (Guide mode shapes, ink, answer cards).
+    pub draw_capable: bool,
 }
 
 impl ClientConfig {
@@ -54,6 +56,7 @@ impl ClientConfig {
             owner_token: None,
             live_capable: false,
             voice_out_capable: false,
+            draw_capable: false,
         }
     }
 }
@@ -97,6 +100,14 @@ pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
 
 /// Agent voice output callback (`MediaKind::VoiceOut`, PCM16 24 kHz mono).
 pub type VoiceOutHandler = Box<dyn FnMut(&[i16])>;
+
+/// On-screen drawing handler (`x-draw` commands -> overlay render).
+/// Returning `Err(code)` reports e.g. `draw_secure_field`, `draw_limit`, or `draw_paused`.
+pub type DrawHandler = Box<dyn FnMut(&WireCommand) -> Result<(), String>>;
+
+/// Invoked on single `Esc` (and double `Esc`) to clear overlay drawings.
+/// Returns `Some(ids)` when at least one drawing was cleared so `Client` emits `draw.event`.
+pub type DrawClearHandler = Box<dyn FnMut() -> Option<Vec<String>>>;
 
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
@@ -162,6 +173,10 @@ pub struct Client<T: Transport> {
     confirm_handler: Option<ConfirmHandler>,
     /// Optional PCM16 24 kHz mono speaker playback callback.
     voice_out: Option<VoiceOutHandler>,
+    /// Optional overlay drawing handler for `draw` capability.
+    draw_handler: Option<DrawHandler>,
+    /// Optional single-Esc clear hook for active overlay drawings.
+    draw_clear: Option<DrawClearHandler>,
     /// Whether a Live voice session is currently active.
     pub live_on: bool,
     /// Transcripts received during Live mode.
@@ -200,6 +215,8 @@ impl<T: Transport> Client<T> {
             monitor: None,
             confirm_handler: None,
             voice_out: None,
+            draw_handler: None,
+            draw_clear: None,
             live_on: false,
             live_transcripts: Vec::new(),
             log: Vec::new(),
@@ -224,6 +241,27 @@ impl<T: Transport> Client<T> {
 
     pub fn set_voice_out(&mut self, handler: VoiceOutHandler) {
         self.voice_out = Some(handler);
+    }
+
+    pub fn set_draw_handler(&mut self, handler: DrawHandler) {
+        self.draw_handler = Some(handler);
+    }
+
+    pub fn set_draw_clear_handler(&mut self, handler: DrawClearHandler) {
+        self.draw_clear = Some(handler);
+    }
+
+    /// Notify the brain of a user/client drawing event (`draw.event`).
+    pub fn send_draw_event(&mut self, kind: DrawKind, ids: Option<Vec<String>>, by: DrawBy) -> Result<(), String> {
+        let ids = ids.filter(|v| !v.is_empty());
+        self.send(
+            ev::DRAW_EVENT,
+            &DrawEvent {
+                kind,
+                ids,
+                by: Some(by),
+            },
+        )
     }
 
     /// Stream one PCM16 24 kHz mono audio chunk to the brain (`MediaKind::AudioIn`).
@@ -283,6 +321,9 @@ impl<T: Transport> Client<T> {
         }
         if self.cfg.voice_out_capable {
             capabilities.push(CAP_VOICE_OUT.to_string());
+        }
+        if self.cfg.draw_capable {
+            capabilities.push(CAP_DRAW.to_string());
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
@@ -633,6 +674,14 @@ impl<T: Transport> Client<T> {
             return Err("bad_command: stopped by the user".into());
         }
         let line = lines::parse(&c.line).map_err(|e| format!("bad_command: {e}"))?;
+        if matches!(line, Line::Draw { .. }) {
+            return if let Some(handler) = self.draw_handler.as_mut() {
+                handler(c)?;
+                Ok(json!({ "via": "overlay" }))
+            } else {
+                Ok(json!({ "via": "noop" }))
+            };
+        }
         if !line.posts_input() {
             return Ok(json!({ "via": "noop" }));
         }
@@ -841,6 +890,14 @@ impl<T: Transport> Client<T> {
         let interrupts = !matches!(self.cfg.mode, Mode::Background | Mode::Guide);
         let busy = interrupts && (!self.queue.is_empty() || !self.b.input.held().is_empty());
         let d = self.arbiter.observe(e, busy);
+        // Single Esc clears active drawings and sends `draw.event cleared` (x-draw);
+        // double Esc clears drawings too and stops everything.
+        if e.tag == 0
+            && matches!(e.kind, UserEventKind::KeyDown { escape: true })
+            && let Some(cleared) = self.draw_clear.as_mut().and_then(|cb| cb())
+        {
+            let _ = self.send_draw_event(DrawKind::Cleared, Some(cleared), DrawBy::User);
+        }
         let scope = match d {
             Decision::Ignore => return Ok(d),
             Decision::Interrupt => NackScope::UserInput,
@@ -1096,5 +1153,107 @@ mod tests {
         assert_eq!(c.live_transcripts.len(), 1);
         assert_eq!(c.live_transcripts[0].text, "Done");
         assert_eq!(*heard.borrow(), vec![42i16, -42]);
+    }
+
+    #[test]
+    fn guide_mode_allows_draw_refuses_input_and_single_esc_emits_draw_event() {
+        let (client_end, mut brain) = crate::transport::mem_pair();
+        let mut cfg = ClientConfig::new("freefall-linux/0.3");
+        cfg.mode = Mode::Guide;
+        cfg.draw_capable = true;
+        let (backends, _) = crate::fakes::backends(None);
+        let mut c = Client::new(cfg, client_end, backends);
+
+        let drawn = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let drawn_cb = drawn.clone();
+        c.set_draw_handler(Box::new(move |cmd| {
+            if cmd.line.contains("secret") {
+                return Err("draw_secure_field".into());
+            }
+            drawn_cb.borrow_mut().push(cmd.line.clone());
+            Ok(())
+        }));
+        c.set_draw_clear_handler(Box::new(|| Some(vec!["hint1".into()])));
+
+        brain
+            .send_text(encode(
+                ev::SESSION_CREATED,
+                Some("s_draw"),
+                0.0,
+                1,
+                &json!({"session": "s_draw", "brain": "freefall/0.3"}),
+            ))
+            .unwrap();
+        c.start(Duration::from_secs(1)).unwrap();
+
+        let Some(Incoming::Text(create_msg)) = brain.recv(Duration::from_secs(1)).unwrap() else {
+            panic!("expected session.create");
+        };
+        let create_json: Value = serde_json::from_str(&create_msg).unwrap();
+        let caps: Vec<&str> = create_json["data"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect();
+        assert!(caps.contains(&CAP_DRAW), "{caps:?}");
+
+        // Send a draw command, a refused secure-field draw, and a forbidden Guide-mode click.
+        brain
+            .send_text(encode(
+                ev::COMMANDS,
+                Some("s_draw"),
+                1.0,
+                2,
+                &json!({
+                    "cmds": [
+                        {"cmd_id": "c1", "line": "circle 100 100 30 @hint1"},
+                        {"cmd_id": "c2", "line": "box 10 10 80 30 \"secret\""},
+                        {"cmd_id": "c3", "line": "click 100 100"}
+                    ]
+                }),
+            ))
+            .unwrap();
+        c.pump(Duration::from_secs(1)).unwrap();
+
+        assert_eq!(*drawn.borrow(), vec!["circle 100 100 30 @hint1"]);
+        assert_eq!(c.results.len(), 3);
+        assert!(c.results[0].ok);
+        assert_eq!(c.results[0].observed.as_ref().unwrap()["via"], "overlay");
+        assert!(!c.results[1].ok);
+        assert_eq!(c.results[1].error.as_deref(), Some("draw_secure_field"));
+        assert!(!c.results[2].ok, "Guide mode must refuse input-posting click");
+
+        // Drain the command.results message, then press single Esc -> draw.event cleared without stopping.
+        let _ = brain.recv(Duration::from_secs(1)).unwrap();
+        let dec = c
+            .on_user_event(UserEvent {
+                kind: UserEventKind::KeyDown { escape: true },
+                tag: 0,
+                t: 2.0,
+            })
+            .unwrap();
+        assert_eq!(dec, Decision::Ignore);
+        assert!(!c.stopped());
+
+        let Some(Incoming::Text(draw_ev)) = brain.recv(Duration::from_secs(1)).unwrap() else {
+            panic!("expected draw.event on single Esc");
+        };
+        let v: Value = serde_json::from_str(&draw_ev).unwrap();
+        assert_eq!(v["type"], ev::DRAW_EVENT);
+        assert_eq!(v["data"]["kind"], "cleared");
+        assert_eq!(v["data"]["by"], "user");
+        assert_eq!(v["data"]["ids"], json!(["hint1"]));
+
+        // Second Esc within 1s still stops everything.
+        let dec2 = c
+            .on_user_event(UserEvent {
+                kind: UserEventKind::KeyDown { escape: true },
+                tag: 0,
+                t: 2.2,
+            })
+            .unwrap();
+        assert_eq!(dec2, Decision::KillAll);
+        assert!(c.stopped());
     }
 }

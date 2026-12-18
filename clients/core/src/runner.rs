@@ -19,7 +19,9 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, UserMonitor};
+use crate::session::{
+    ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, DrawClearHandler, DrawHandler, UserMonitor,
+};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -150,6 +152,12 @@ pub fn main(client_name: &str, real: fn() -> Result<Backends, String>) -> i32 {
     }))
 }
 
+/// Optional Guide-mode drawing hooks attached to a [`RunHooks`] session.
+pub struct DrawHooks {
+    pub handler: DrawHandler,
+    pub clear: DrawClearHandler,
+}
+
 /// What an OS binary adds to [`run`]: the real Private-mode target and the
 /// user-input monitor (low-level hooks on Windows).
 pub struct RunHooks {
@@ -169,6 +177,8 @@ pub struct RunHooks {
     /// Interactive confirmation callback (`confirm.request`). `None` fails
     /// closed and auto-denies every confirmation (headless / non-TTY runs).
     pub confirm_handler: Option<ConfirmHandler>,
+    /// Optional overlay drawing hooks (`draw` capability + single-Esc clear).
+    pub draw: Option<DrawHooks>,
 }
 
 impl RunHooks {
@@ -181,6 +191,7 @@ impl RunHooks {
             consent: None,
             owner_token: None,
             confirm_handler: None,
+            draw: None,
         }
     }
 }
@@ -249,6 +260,7 @@ pub fn run_with_output(
     let verified = cfg.owner_token.is_some();
     cfg.mode = a.mode;
     cfg.drive_consent = a.drive_consent;
+    cfg.draw_capable = hooks.draw.is_some();
     if let Some(name) = &a.private {
         // Select once. Capture still checks the bound instance on every frame.
         let display = if matches!(cfg.platform.as_deref(), Some("windows" | "linux")) {
@@ -272,6 +284,10 @@ pub fn run_with_output(
     c.set_user_monitor(hooks.user_events);
     if let Some(handler) = hooks.confirm_handler {
         c.set_confirm_handler(handler);
+    }
+    if let Some(draw) = hooks.draw {
+        c.set_draw_handler(draw.handler);
+        c.set_draw_clear_handler(draw.clear);
     }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));

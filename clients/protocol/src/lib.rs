@@ -100,6 +100,9 @@ pub const BRAIN_TO_CLIENT: [&str; 15] = [
 pub const CAPABILITIES: [&str; 2] = ["ax.query", "ax.elements"];
 pub const CAP_LIVE: &str = "live";
 pub const CAP_VOICE_OUT: &str = "voice.out";
+pub const CAP_DRAW: &str = "draw";
+
+pub use brain::{DrawBy, DrawEvent, DrawKind};
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "kebab-case")]
