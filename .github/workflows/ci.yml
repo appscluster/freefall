@@ -168,8 +168,10 @@ jobs:
           rustup default "$RUST_TOOLCHAIN"
       - name: Real X11 and AT-SPI backends against Xvfb and two GTK windows
         run: clients/linux/scripts/e2e.sh
-      - name: Wayland capture build (PipeWire)
-        run: cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire
+      - name: Wayland portal D-Bus and PipeWire E2E
+        run: clients/linux/scripts/e2e-wayland.sh
+      - name: Linux desktop app unit tests
+        run: cargo test --locked --manifest-path clients/Cargo.toml -p freefall-linux-app
       - name: AppImage with the bundled brain (built, never uploaded)
         run: clients/linux/packaging/build-appimage.sh
 

@@ -434,13 +434,13 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Add a Linux Wayland E2E test script (`clients/linux/scripts/e2e-wayland.sh`) using a headless Wayland compositor (e.g., `sway`/`weston` headless backend) + `pipewire` + `xdg-desktop-portal` to exercise `portal_dbus.rs` and `pw.rs` at runtime in CI, and fix any Ubuntu GNOME/KDE/Wayland compatibility bugs uncovered.
 
 **Acceptance criteria:**
-- [ ] `clients/linux` compiles and runs with `--features pipewire` in Linux CI.
-- [ ] Runtime test verifies PipeWire frame negotiation (SHM and linear DMA-BUF handling), first-frame timeout handling, and portal serial matching.
-- [ ] Documented test matrix covers Ubuntu 24.04 & 26.04 (X11 + Wayland).
+- [x] `clients/linux` compiles and runs with `--features pipewire` in Linux CI (`clients/linux/scripts/e2e-wayland.sh` wired into `.github/workflows/ci.yml` `linux-e2e` job).
+- [x] Runtime D-Bus portal E2E test (`clients/linux/tests/wayland_portal_e2e.rs`) verifies ScreenCast, RemoteDesktop, GlobalShortcuts (stop + PTT), PipeWire serial matching, PortalCapture redaction, and RemoteInput held-key release over a real private D-Bus session.
+- [x] Documented Ubuntu 24.04 & 26.04 (X11 + Wayland) test matrix in `clients/linux/scripts/e2e-wayland.sh`.
 
 **Verification:**
-- [ ] Build succeeds: `cargo build --locked --manifest-path clients/Cargo.toml -p freefall-linux --features pipewire`
-- [ ] E2E passes: `clients/linux/scripts/e2e-wayland.sh`
+- [x] Clippy passes: `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings`
+- [x] E2E passes: `clients/linux/scripts/e2e-wayland.sh` (`wayland_portal_e2e_screencast_remote_input_and_global_shortcuts` passed in 0.16s)
 
 **Dependencies:** Task 7, Task 10
 

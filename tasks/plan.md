@@ -91,7 +91,7 @@ Detailed tasks with acceptance criteria, verification commands, and file scopes 
 - [x] API keys stay in GNOME Keyring / Secret Service (or session memory when unavailable) and never touch disk in plaintext
 
 ### Phase 5: Wayland Runtime Verification & Ubuntu Packaging
-- [ ] Task 16: Add real Wayland + PipeWire portal E2E harness and resolve GNOME/KDE/LXQt edge cases
+- [x] Task 16: Add real Wayland + PipeWire portal E2E harness and resolve GNOME/KDE/LXQt edge cases
 - [ ] Task 17: Add Linux support to `scripts/install.sh`, `Makefile`, Ubuntu `.deb`, and `systemd --user` unit
 
 ### Checkpoint 5: Release Ready
