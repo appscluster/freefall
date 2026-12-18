@@ -4,6 +4,7 @@
 pub mod brain;
 pub mod confirm_ui;
 pub mod draw;
+pub mod gtk_host;
 pub mod overlay;
 pub mod secrets;
 pub mod settings;
@@ -401,6 +402,338 @@ struct InteractiveContext {
 
 #[cfg(target_os = "linux")]
 fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
+    match gtk_host::GtkHost::try_spawn() {
+        Ok(gtk) => run_gtk_loop(ctx, gtk),
+        Err(reason) => {
+            eprintln!("note: native GTK3 UI unavailable ({reason}); falling back to X11 popover");
+            run_x11_fallback_loop(ctx)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(), String> {
+    use crate::confirm_ui::{ConfirmBridge, ConfirmOutcome, ConfirmPillState};
+    use crate::gtk_host::GtkEvent;
+    use crate::overlay::OverlayHost;
+    use crate::state::AppStatus;
+
+    let InteractiveContext {
+        args,
+        mut brain_url,
+        mut owner_token,
+        mut ctrl,
+        mut settings,
+        settings_path,
+        mut onboarding,
+        mut secret_store,
+        tray,
+        tray_rx,
+        mut supervisor,
+    } = ctx;
+
+    let mut view = if onboarding.step == OnboardingStep::Done {
+        "ask"
+    } else {
+        "onboarding"
+    };
+    let mut feedback: Option<String> = None;
+    let mut feedback_is_error = false;
+
+    let (confirm_bridge, confirm_rx) = ConfirmBridge::new();
+    let draw_bridge = DrawBridge::new();
+    let mut confirm_pill = ConfirmPillState::default();
+    let mut overlay = OverlayHost::try_create();
+    let mut active_run: Option<ActiveRun> = None;
+
+    gtk.send_state(
+        view,
+        &ctrl,
+        &settings,
+        tray.is_registered(),
+        feedback.as_deref(),
+        feedback_is_error,
+    );
+
+    loop {
+        let now = Instant::now();
+        let mut dirty = false;
+
+        while let Ok(pending) = confirm_rx.try_recv() {
+            ctrl.status = AppStatus::Paused(pending.summary.clone());
+            gtk.send_confirm(&pending);
+            confirm_pill.show(pending);
+            dirty = true;
+        }
+        if let Some(ConfirmOutcome::TimedOut) = confirm_pill.tick(now) {
+            ctrl.push_step("Confirmation timed out (denied)");
+            dirty = true;
+        }
+        for (cx, cy) in overlay.poll_clicks() {
+            if let Some(outcome) = confirm_pill.click(cx, cy, now) {
+                match outcome {
+                    ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
+                    ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
+                    ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
+                }
+                dirty = true;
+            }
+        }
+
+        while let Ok(action) = tray_rx.try_recv() {
+            match action {
+                TrayAction::TogglePopover => {
+                    gtk.send_toggle_visible();
+                }
+                TrayAction::StopTask => {
+                    confirm_pill.deny();
+                    if let Some(run) = &active_run {
+                        run.cancel.store(true, Ordering::SeqCst);
+                        dirty = true;
+                    }
+                }
+            }
+        }
+
+        for ev in gtk.poll_events() {
+            dirty = true;
+            match ev {
+                GtkEvent::Ready | GtkEvent::Hidden => {}
+                GtkEvent::Quit => {
+                    confirm_pill.deny();
+                    if let Some(run) = &active_run {
+                        run.cancel.store(true, Ordering::SeqCst);
+                    }
+                    if let Some(sup) = supervisor.as_mut() {
+                        sup.stop();
+                    }
+                    gtk.stop();
+                    return Ok(());
+                }
+                GtkEvent::Stop => {
+                    confirm_pill.deny();
+                    if let Some(run) = &active_run {
+                        run.cancel.store(true, Ordering::SeqCst);
+                    }
+                    feedback = Some("Stopping task...".into());
+                    feedback_is_error = false;
+                }
+                GtkEvent::Escape { double } => {
+                    if confirm_pill.deny().is_some() {
+                        ctrl.push_step("Confirmation cancelled (Esc)");
+                    }
+                    if draw_bridge.clear_all().is_some() {
+                        ctrl.push_step("Cleared Guide drawings (Esc)");
+                    }
+                    if double {
+                        if let Some(run) = &active_run {
+                            run.cancel.store(true, Ordering::SeqCst);
+                        }
+                        feedback = Some("Stopped (Esc twice)".into());
+                        feedback_is_error = false;
+                    }
+                }
+                GtkEvent::SetMode { mode } => {
+                    if let Some(parsed) = Mode::parse(&mode) {
+                        match ctrl.set_mode(parsed) {
+                            Ok(()) => {
+                                feedback = None;
+                                feedback_is_error = false;
+                            }
+                            Err(e) => {
+                                feedback = Some(e);
+                                feedback_is_error = false;
+                            }
+                        }
+                    }
+                }
+                GtkEvent::SetPrivate { app } => {
+                    let trimmed = app.trim().to_string();
+                    let next = (!trimmed.is_empty()).then_some(trimmed);
+                    settings.private_app = next.clone();
+                    ctrl.private_app = next;
+                }
+                GtkEvent::AcceptOnboarding { provider } => {
+                    let chosen = provider.trim();
+                    if !chosen.is_empty() {
+                        settings.provider = chosen.to_string();
+                    }
+                    onboarding.accept_disclosure(&mut settings);
+                    if let Some(path) = &settings_path {
+                        let _ = settings.save(path);
+                    }
+                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
+                    if let Some(sup) = supervisor.as_mut() {
+                        let spec = settings.to_brain_spec(args.port, Some(secret_store.as_ref()));
+                        match sup.restart(spec) {
+                            Ok(()) => {
+                                brain_url = sup.brain_url().to_string();
+                                owner_token = sup.owner_token().map(str::to_string);
+                                feedback = None;
+                                feedback_is_error = false;
+                            }
+                            Err(e) => {
+                                feedback = Some(format!("Brain restart failed: {e}"));
+                                feedback_is_error = true;
+                            }
+                        }
+                    }
+                    view = "ask";
+                }
+                GtkEvent::SaveSettings {
+                    provider,
+                    private_app,
+                    allow_drive,
+                    api_key,
+                } => {
+                    let p = provider.trim();
+                    if !p.is_empty() {
+                        settings.provider = p.to_string();
+                    }
+                    let priv_trim = private_app.trim().to_string();
+                    settings.private_app = (!priv_trim.is_empty()).then_some(priv_trim);
+                    settings.allow_drive = allow_drive;
+                    ctrl.drive_consent = allow_drive;
+                    ctrl.private_app = settings.private_app.clone();
+                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
+
+                    let key_pair = if api_key.trim().is_empty() {
+                        None
+                    } else {
+                        Some((settings.provider.as_str(), api_key.as_str()))
+                    };
+                    let saved = if let Some(path) = &settings_path {
+                        settings::apply_settings_and_key(&settings, path, key_pair, args.port, secret_store.as_mut())
+                    } else {
+                        if let Some((vendor, sec)) = key_pair {
+                            secret_store.set_key(vendor, sec)?;
+                        }
+                        Ok(settings.to_brain_spec(args.port, Some(secret_store.as_ref())))
+                    };
+                    match saved {
+                        Ok(new_spec) => {
+                            if let Some(sup) = supervisor.as_mut() {
+                                match sup.restart(new_spec) {
+                                    Ok(()) => {
+                                        brain_url = sup.brain_url().to_string();
+                                        owner_token = sup.owner_token().map(str::to_string);
+                                        feedback = Some("Saved settings and restarted brain.".into());
+                                        feedback_is_error = false;
+                                    }
+                                    Err(e) => {
+                                        feedback = Some(format!("Brain restart failed: {e}"));
+                                        feedback_is_error = true;
+                                    }
+                                }
+                            } else {
+                                feedback = Some("Saved settings (using external brain).".into());
+                                feedback_is_error = false;
+                            }
+                        }
+                        Err(e) => {
+                            feedback = Some(e);
+                            feedback_is_error = true;
+                        }
+                    }
+                }
+                GtkEvent::ConfirmReply { approved, .. } => {
+                    if let Some(outcome) = confirm_pill.resolve_explicit(approved, now) {
+                        match outcome {
+                            ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
+                            ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
+                            ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
+                        }
+                    }
+                }
+                GtkEvent::Submit { prompt } => {
+                    if ctrl.status.is_active() {
+                        feedback = Some("A task is already running. Click Stop first.".into());
+                        feedback_is_error = false;
+                    } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
+                        view = "onboarding";
+                        feedback = Some("Accept the privacy disclosure first.".into());
+                        feedback_is_error = false;
+                    } else if ctrl.mode == Mode::Background && ctrl.private_app.is_none() {
+                        feedback = Some("Enter a Target app name above (e.g. Firefox) for Background mode.".into());
+                        feedback_is_error = false;
+                    } else {
+                        match ctrl.submit_task(&prompt) {
+                            Ok(submitted) => {
+                                feedback = None;
+                                feedback_is_error = false;
+                                active_run = Some(spawn_task_worker(TaskRequest {
+                                    brain_url: brain_url.clone(),
+                                    owner_token: owner_token.clone(),
+                                    prompt: submitted,
+                                    mode: ctrl.mode,
+                                    drive_consent: ctrl.drive_consent,
+                                    private: ctrl.private_app.clone(),
+                                    fake: args.fake,
+                                    yes: args.yes || settings.disclosure_accepted,
+                                    confirm_bridge: Some(confirm_bridge.clone()),
+                                    draw_bridge: Some(draw_bridge.clone()),
+                                }));
+                            }
+                            Err(e) => {
+                                feedback = Some(e);
+                                feedback_is_error = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut finished = false;
+        if let Some(run) = &active_run {
+            while let Ok(wev) = run.rx.try_recv() {
+                dirty = true;
+                match wev {
+                    WorkerEvent::Line(l) => ctrl.mark_working(l),
+                    WorkerEvent::Done(s) => {
+                        ctrl.mark_done(s);
+                        feedback = None;
+                        feedback_is_error = false;
+                        finished = true;
+                    }
+                    WorkerEvent::Failed(e) => {
+                        ctrl.mark_error(&e);
+                        feedback = Some(e);
+                        feedback_is_error = true;
+                        finished = true;
+                    }
+                    WorkerEvent::Stopped => {
+                        ctrl.mark_stopped();
+                        feedback = Some("Task stopped.".into());
+                        feedback_is_error = false;
+                        finished = true;
+                    }
+                }
+            }
+        }
+        if finished {
+            active_run = None;
+        }
+
+        if dirty || confirm_pill.is_active() {
+            tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
+            gtk.send_state(
+                view,
+                &ctrl,
+                &settings,
+                tray.is_registered(),
+                feedback.as_deref(),
+                feedback_is_error,
+            );
+            overlay.sync(&ctrl.status, &ctrl.indicator(), &confirm_pill, now);
+        }
+
+        std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
     use crate::confirm_ui::{ConfirmBridge, ConfirmOutcome, ConfirmPillState};
     use crate::overlay::OverlayHost;
     use crate::state::AppStatus;
@@ -487,6 +820,7 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
         for ev in popover.poll_events(model.view) {
             dirty = true;
             match ev {
+                WindowEvent::Expose => {}
                 WindowEvent::CloseRequested | WindowEvent::Click(HitTarget::Close) => {
                     if tray.is_registered() {
                         model.visible = false;
@@ -529,8 +863,10 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
                     model.feedback = None;
                 }
                 WindowEvent::Click(HitTarget::SelectPreset(idx)) => {
-                    onboarding.select_preset(idx, &mut settings);
-                    ctrl.provider_label = provider_display_name(Some(&settings.provider));
+                    if model.view == PopoverView::Settings || onboarding.step == OnboardingStep::ModelPicker {
+                        onboarding.select_preset(idx, &mut settings);
+                        ctrl.provider_label = provider_display_name(Some(&settings.provider));
+                    }
                 }
                 WindowEvent::Click(HitTarget::ToggleDriveConsent) => {
                     settings.allow_drive = !settings.allow_drive;

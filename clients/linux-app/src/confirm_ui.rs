@@ -170,6 +170,22 @@ impl ConfirmPillState {
         pending.resolve(false);
         Some(ConfirmOutcome::Denied)
     }
+
+    /// Resolve the active confirmation from an external native UI (e.g. GTK3 dialog),
+    /// still enforcing the anti-accidental-click arming delay on approval.
+    pub fn resolve_explicit(&mut self, approved: bool, now: Instant) -> Option<ConfirmOutcome> {
+        if !approved {
+            return self.deny();
+        }
+        if self.current.as_ref().is_some_and(|p| p.is_armed(now)) {
+            if let Some(p) = self.current.take() {
+                p.resolve(true);
+            }
+            Some(ConfirmOutcome::Approved)
+        } else {
+            None
+        }
+    }
 }
 
 /// Render the Confirmation Pill onto `surface` (`PILL_W × PILL_H`).

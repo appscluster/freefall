@@ -203,9 +203,14 @@ impl BrainSupervisor {
     }
 
     /// Stop the managed brain and start a fresh one with updated spec (e.g.
-    /// after changing model or updating an API key in Settings).
+    /// after changing model or updating an API key in Settings). Skips restart
+    /// when the spec is unchanged and the managed brain is still alive.
     pub fn restart(&mut self, next: BrainLaunchSpec) -> Result<(), String> {
+        if self.spec == next && self.owns_process() && self.is_running() {
+            return Ok(());
+        }
         self.stop();
+        std::thread::sleep(Duration::from_millis(100));
         let restarted = Self::start(next)?;
         *self = restarted;
         Ok(())

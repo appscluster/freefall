@@ -653,6 +653,7 @@ pub mod x11_window {
     /// High-level UI events polled from the X11 popover window.
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub enum WindowEvent {
+        Expose,
         Click(HitTarget),
         Char(char),
         Backspace,
@@ -797,6 +798,7 @@ pub mod x11_window {
             let layout = PopoverLayout::standard();
             while let Ok(Some(ev)) = self.conn.poll_for_event() {
                 match ev {
+                    Event::Expose(_) => out.push(WindowEvent::Expose),
                     Event::ButtonPress(b) if b.detail == 1 => {
                         if let Some(hit) = layout.hit_test(view, b.event_x as i32, b.event_y as i32) {
                             out.push(WindowEvent::Click(hit));
