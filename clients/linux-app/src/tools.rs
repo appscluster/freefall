@@ -7,8 +7,11 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{self, Receiver};
+
+use serde::Serialize;
 
 use crate::brain::resolve_python;
 use crate::settings::AppSettings;
@@ -171,6 +174,123 @@ pub fn list_running_apps() -> Vec<String> {
         }
     }
     names.into_iter().take(40).collect()
+}
+
+/// Non-secret readiness snapshot persisted to `~/.local/share/freefall/readiness.json`
+/// (matching macOS `readiness.json`: permissions/display, active model, voice,
+/// shortcut, and any detected problems — never API keys or user text).
+#[derive(Debug, Clone, Serialize)]
+pub struct ReadinessReport {
+    pub platform: &'static str,
+    pub version: &'static str,
+    pub display_server: String,
+    pub python_brain: String,
+    pub gtk3_available: bool,
+    pub tray_registered: bool,
+    pub brain_connected: bool,
+    pub provider: String,
+    pub stt: String,
+    pub ptt_shortcut: String,
+    pub pointer_tolerance: String,
+    pub allow_drive: bool,
+    pub disclosure_accepted: bool,
+    pub problems: Vec<String>,
+}
+
+/// Default path for Linux `readiness.json` (`$XDG_DATA_HOME/freefall/readiness.json`).
+pub fn readiness_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(PathBuf::from(xdg).join("freefall/readiness.json"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| PathBuf::from(h).join(".local/share/freefall/readiness.json"))
+}
+
+/// Check if system Python has GTK3 + Cairo (`gi.repository.Gtk` 3.0) available.
+pub fn check_gtk3_available() -> bool {
+    for py in ["/usr/bin/python3", "python3"] {
+        if let Ok(out) = Command::new(py)
+            .args([
+                "-c",
+                "import gi; gi.require_version('Gtk', '3.0'); from gi.repository import Gtk; import cairo",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            && out.success()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Build a redacted `ReadinessReport` and persist it to `readiness.json` (`0600`).
+pub fn write_readiness(
+    settings: &AppSettings,
+    tray_registered: bool,
+    brain_connected: bool,
+) -> ReadinessReport {
+    let display = match freefall_linux::display::detect(&|k| std::env::var(k).ok()) {
+        freefall_linux::display::DisplayServer::X11 => "x11",
+        freefall_linux::display::DisplayServer::Wayland => "wayland",
+        freefall_linux::display::DisplayServer::None => "none",
+    };
+    let python = brain_python();
+    let gtk3_available = check_gtk3_available();
+    let mut problems = Vec::new();
+    if display == "none" {
+        problems.push("No X11 or Wayland display detected (DISPLAY / WAYLAND_DISPLAY unset).".into());
+    }
+    if !gtk3_available {
+        problems.push("Python GTK3/Cairo bindings not found (install python3-gi gir1.2-gtk-3.0 python3-cairo).".into());
+    }
+    if !brain_connected {
+        problems.push("Brain WebSocket is not connected yet.".into());
+    }
+    if !settings.disclosure_accepted {
+        problems.push("First-run privacy disclosure has not been accepted yet.".into());
+    }
+    let report = ReadinessReport {
+        platform: "linux",
+        version: env!("CARGO_PKG_VERSION"),
+        display_server: display.into(),
+        python_brain: python.display().to_string(),
+        gtk3_available,
+        tray_registered,
+        brain_connected,
+        provider: settings.provider.clone(),
+        stt: settings.stt.clone(),
+        ptt_shortcut: settings.ptt_shortcut.clone(),
+        pointer_tolerance: settings.pointer_tolerance.clone(),
+        allow_drive: settings.allow_drive,
+        disclosure_accepted: settings.disclosure_accepted,
+        problems,
+    };
+    if let Some(path) = readiness_path() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+            }
+        }
+        if let Ok(json) = serde_json::to_string_pretty(&report) {
+            let _ = std::fs::write(&path, json.as_bytes());
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+            }
+        }
+    }
+    report
 }
 
 /// Build a redacted diagnostic report for Settings > About (never includes API keys).

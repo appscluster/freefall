@@ -816,6 +816,10 @@ impl Drop for XTestInput {
 
 /// Start the XInput2 raw-event monitor on its own connection and thread.
 pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
+    start_monitor_with_shortcut(tx, "Ctrl+Space")
+}
+
+pub fn start_monitor_with_shortcut(tx: Sender<monitor::Signal>, ptt_shortcut: &str) -> Result<(), String> {
     let x = X11::connect()?;
     let v = x.conn.xinput_xi_query_version(2, 2).map_err(e)?.reply().map_err(e)?;
     if (v.major_version, v.minor_version) < (2, 0) {
@@ -826,24 +830,32 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         .into_iter()
         .map(|(c, _)| c as u32)
         .collect();
-    let mut ctrl_codes: Vec<u32> = x
-        .keycodes_for(0xffe3)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(c, _)| c as u32)
+    let spec = monitor::parse_ptt_shortcut(ptt_shortcut);
+    let mod_groups: Vec<Vec<u32>> = spec
+        .modifier_groups
+        .iter()
+        .map(|syms| {
+            let mut codes = Vec::new();
+            for &sym in syms {
+                codes.extend(
+                    x.keycodes_for(sym)
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|(c, _)| c as u32),
+                );
+            }
+            codes
+        })
         .collect();
-    ctrl_codes.extend(
-        x.keycodes_for(0xffe4)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(c, _)| c as u32),
-    );
-    let space_codes: Vec<u32> = x
-        .keycodes_for(0x0020)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|(c, _)| c as u32)
-        .collect();
+    let mut trigger_codes: Vec<u32> = Vec::new();
+    for &sym in &spec.trigger_syms {
+        trigger_codes.extend(
+            x.keycodes_for(sym)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(c, _)| c as u32),
+        );
+    }
     let devices = x
         .conn
         .xinput_xi_query_device(0u16)
@@ -877,7 +889,7 @@ pub fn start_monitor(tx: Sender<monitor::Signal>) -> Result<(), String> {
         .name("freefall-xi2-monitor".into())
         .spawn(move || {
             let start = Instant::now();
-            let mut ptt = monitor::PttTracker::new(ctrl_codes, space_codes);
+            let mut ptt = monitor::PttTracker::with_groups(mod_groups, trigger_codes);
             loop {
                 let Ok(event) = x.conn.wait_for_event() else { return };
                 let t = start.elapsed().as_secs_f64();

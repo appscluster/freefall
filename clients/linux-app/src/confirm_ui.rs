@@ -134,6 +134,17 @@ impl ConfirmPillState {
         self.current = Some(pending);
     }
 
+    /// Cap a confirmation timeout to the user's configured countdown preference
+    /// (clamped to 1..=120 s) so timeouts honor Settings > Safety.
+    pub fn apply_countdown_cap(pending: &mut PendingConfirm, max_secs: u8) {
+        if max_secs > 0 {
+            let cap = Duration::from_secs(u64::from(max_secs.clamp(1, 120)));
+            if pending.timeout > cap {
+                pending.timeout = cap;
+            }
+        }
+    }
+
     /// Tick countdown timer; auto-denies when expired.
     pub fn tick(&mut self, now: Instant) -> Option<ConfirmOutcome> {
         if self.current.as_ref().is_some_and(|p| p.is_expired(now)) {

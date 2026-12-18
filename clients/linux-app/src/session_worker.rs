@@ -16,7 +16,7 @@ use freefall_client_core::lines::{self, Button, Line};
 use freefall_client_core::privacy::CaptureScope;
 use freefall_client_core::protocol::{BrainEvent, DrawBy, DrawKind, Mode};
 use freefall_client_core::runner::FAKE_TARGET;
-use freefall_client_core::safety::UserEventKind;
+use freefall_client_core::safety::{PointerTolerance, UserEventKind};
 use freefall_client_core::transport::WsTransport;
 use freefall_client_core::{Client, ClientConfig};
 use freefall_linux::audio::{AudioPlayback, CHUNK_SAMPLES};
@@ -32,6 +32,8 @@ pub struct SessionParams {
     pub owner_token: Option<String>,
     pub mode: Mode,
     pub drive_consent: bool,
+    pub confirm_risky: bool,
+    pub assistive_pointer: bool,
     pub private_app: Option<String>,
     pub fake: bool,
     pub speak: bool,
@@ -242,6 +244,12 @@ fn connect_session(
     cfg.owner_token = params.owner_token.clone();
     cfg.mode = params.mode;
     cfg.drive_consent = params.drive_consent;
+    cfg.confirmations = Some(params.confirm_risky);
+    cfg.pointer_tolerance = if params.assistive_pointer {
+        PointerTolerance::Assistive
+    } else {
+        PointerTolerance::Standard
+    };
     cfg.live_capable = true;
     cfg.voice_out_capable = params.speak;
     cfg.draw_capable = params.drawing_on && params.mode == Mode::Guide;

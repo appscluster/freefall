@@ -2829,6 +2829,26 @@ class SettingsWindow(Gtk.Window):
             "Lets Freefall move your pointer, click, and type via XTest/Portal. Moving your mouse pauses; Esc twice stops.",
         )
 
+        tol_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        tol_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        tol_lbl = Gtk.Label(label="Pointer tolerance")
+        tol_lbl.set_xalign(0.0)
+        tol_lbl.get_style_context().add_class("ff-label")
+        tol_sub = Gtk.Label(label="Assistive ignores gentle drift from head pointers or gamepads; clicks and keys still stop.")
+        tol_sub.set_xalign(0.0)
+        tol_sub.set_line_wrap(True)
+        tol_sub.get_style_context().add_class("ff-caption")
+        tol_box.pack_start(tol_lbl, False, False, 0)
+        tol_box.pack_start(tol_sub, False, False, 0)
+        tol_row.pack_start(tol_box, True, True, 0)
+        self.tol_combo = Gtk.ComboBoxText()
+        self._tolerances = [("Standard", "standard"), ("Assistive", "assistive")]
+        for lbl, _code in self._tolerances:
+            self.tol_combo.append_text(lbl)
+        self.tol_combo.set_active(0)
+        tol_row.pack_end(self.tol_combo, False, False, 0)
+        sec.pack_start(tol_row, False, False, 0)
+
         stop_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         sl = Gtk.Label(label="Emergency stop")
         sl.set_xalign(0.0)
@@ -2843,8 +2863,38 @@ class SettingsWindow(Gtk.Window):
     def _pane_shortcuts(self) -> Gtk.Widget:
         sc, box = self._scroll_form()
         sec = self._section(box, "Global Shortcuts")
+        ptt_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        ptt_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        ptt_lbl = Gtk.Label(label="Push to talk (hold from any app)")
+        ptt_lbl.set_xalign(0.0)
+        ptt_lbl.get_style_context().add_class("ff-body")
+        ptt_sub = Gtk.Label(label="Rebinds live on X11 when saved. On Wayland, configure via desktop GlobalShortcuts.")
+        ptt_sub.set_xalign(0.0)
+        ptt_sub.set_line_wrap(True)
+        ptt_sub.get_style_context().add_class("ff-caption")
+        ptt_box.pack_start(ptt_lbl, False, False, 0)
+        ptt_box.pack_start(ptt_sub, False, False, 0)
+        ptt_row.pack_start(ptt_box, True, True, 0)
+        self.ptt_combo = Gtk.ComboBoxText()
+        self._ptt_choices = [
+            "Ctrl+Space",
+            "Alt+Space",
+            "Super+Space",
+            "Ctrl+Shift+Space",
+            "Right Ctrl",
+            "Right Alt",
+            "F8",
+            "F9",
+            "F10",
+            "F12",
+        ]
+        for choice in self._ptt_choices:
+            self.ptt_combo.append_text(choice)
+        self.ptt_combo.set_active(0)
+        ptt_row.pack_end(self.ptt_combo, False, False, 0)
+        sec.pack_start(ptt_row, False, False, 0)
+
         for title, cap in (
-            ("Push to talk (hold from any app)", "Ctrl+Space"),
             ("Stop everything", "Esc Esc"),
             ("Confirm / cancel action", "Return / Esc"),
             ("Clear Guide drawings", "Esc"),
@@ -3006,6 +3056,10 @@ class SettingsWindow(Gtk.Window):
         stt = self._stt_presets[stt_idx][1] if 0 <= stt_idx < len(self._stt_presets) else "whisper:small"
         lang_idx = self.lang_combo.get_active()
         lang = self._langs[lang_idx][1] if 0 <= lang_idx < len(self._langs) else "auto"
+        tol_idx = self.tol_combo.get_active()
+        pointer_tolerance = self._tolerances[tol_idx][1] if 0 <= tol_idx < len(self._tolerances) else "standard"
+        ptt_idx = self.ptt_combo.get_active()
+        ptt_shortcut = self._ptt_choices[ptt_idx] if 0 <= ptt_idx < len(self._ptt_choices) else "Ctrl+Space"
         slot_idx = self.key_slot_combo.get_active()
         key_vendor = self._key_slots[slot_idx][1] if 0 <= slot_idx < len(self._key_slots) else ""
         api_key = self.api_key_entry.get_text()
@@ -3027,6 +3081,8 @@ class SettingsWindow(Gtk.Window):
                 "countdown_s": int(self.countdown_spin.get_value()),
                 "voice_language": lang,
                 "voice_rate": int(self.rate_scale.get_value()),
+                "pointer_tolerance": pointer_tolerance,
+                "ptt_shortcut": ptt_shortcut,
                 "openai_compatible_base_url": self.base_url_entry.get_text().strip(),
                 "api_key_vendor": key_vendor,
                 "api_key": api_key,
@@ -3089,6 +3145,16 @@ class SettingsWindow(Gtk.Window):
                 if code == lang:
                     self.lang_combo.set_active(i)
                     break
+
+            tol = msg.get("pointer_tolerance", "standard")
+            for i, (_lbl, code) in enumerate(self._tolerances):
+                if code == tol:
+                    self.tol_combo.set_active(i)
+                    break
+
+            ptt = msg.get("ptt_shortcut", "Ctrl+Space")
+            if ptt in self._ptt_choices:
+                self.ptt_combo.set_active(self._ptt_choices.index(ptt))
 
             priv = msg.get("private_app") or ""
             if not self.priv_entry.has_focus():

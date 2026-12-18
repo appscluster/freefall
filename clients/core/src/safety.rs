@@ -80,18 +80,37 @@ pub enum Decision {
     KillAll,
 }
 
+/// How sensitive the input arbiter is to raw pointer motion while Drive mode is
+/// acting. `Assistive` ignores gentle pointer drift from head pointers or
+/// gamepads while still interrupting immediately on clicks, keys, scrolls, or a
+/// deliberate sweep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum PointerTolerance {
+    #[default]
+    Standard,
+    Assistive,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct InputArbiter {
     pub kill: KillSwitch,
     moves: Vec<f64>,
+    tolerance: PointerTolerance,
 }
 
 impl InputArbiter {
     pub fn new() -> Self {
+        Self::with_tolerance(PointerTolerance::Standard)
+    }
+    pub fn with_tolerance(tolerance: PointerTolerance) -> Self {
         InputArbiter {
             kill: KillSwitch::new(),
             moves: Vec::new(),
+            tolerance,
         }
+    }
+    pub fn set_tolerance(&mut self, tolerance: PointerTolerance) {
+        self.tolerance = tolerance;
     }
     pub fn observe(&mut self, e: UserEvent, agent_busy: bool) -> Decision {
         if e.tag == EVENT_TAG {
@@ -113,9 +132,13 @@ impl InputArbiter {
         match e.kind {
             UserEventKind::KeyDown { .. } | UserEventKind::MouseDown | UserEventKind::Scroll => Decision::Interrupt,
             UserEventKind::MouseMove => {
-                self.moves.retain(|t| e.t - t <= 0.25);
+                let (window_s, threshold) = match self.tolerance {
+                    PointerTolerance::Standard => (0.25, 3),
+                    PointerTolerance::Assistive => (0.35, 18),
+                };
+                self.moves.retain(|t| e.t - t <= window_s);
                 self.moves.push(e.t);
-                if self.moves.len() >= 3 {
+                if self.moves.len() >= threshold {
                     Decision::Interrupt
                 } else {
                     Decision::Ignore
@@ -208,6 +231,41 @@ mod tests {
         assert_eq!(a.observe(mv(1.0), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.1), true), Decision::Ignore);
         assert_eq!(a.observe(mv(1.2), true), Decision::Interrupt);
+    }
+
+    #[test]
+    fn assistive_pointer_tolerance_ignores_small_drift_but_interrupts_clicks_and_sweeps() {
+        let mut a = InputArbiter::with_tolerance(PointerTolerance::Assistive);
+        let mv = |t| UserEvent {
+            kind: UserEventKind::MouseMove,
+            tag: 0,
+            t,
+        };
+        // Gentle 6-event drift stays ignored in Assistive mode.
+        for i in 0..6 {
+            assert_eq!(a.observe(mv(1.0 + i as f64 * 0.02), true), Decision::Ignore);
+        }
+        // A click still interrupts immediately.
+        assert_eq!(
+            a.observe(
+                UserEvent {
+                    kind: UserEventKind::MouseDown,
+                    tag: 0,
+                    t: 2.0
+                },
+                true
+            ),
+            Decision::Interrupt
+        );
+        // A deliberate sustained sweep (>=18 motion events in 0.35s) interrupts.
+        let mut interrupted = false;
+        for i in 0..20 {
+            if a.observe(mv(3.0 + i as f64 * 0.01), true) == Decision::Interrupt {
+                interrupted = true;
+                break;
+            }
+        }
+        assert!(interrupted, "deliberate pointer sweep must interrupt even in Assistive mode");
     }
 
     #[test]

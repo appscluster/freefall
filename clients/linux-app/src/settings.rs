@@ -45,6 +45,10 @@ fn default_voice_rate() -> u8 {
     50
 }
 
+fn default_pointer_tolerance() -> String {
+    "standard".into()
+}
+
 /// Non-secret user preferences stored at `~/.config/freefall/linux-app.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -75,6 +79,8 @@ pub struct AppSettings {
     pub voice_language: String,
     #[serde(default = "default_voice_rate")]
     pub voice_rate: u8,
+    #[serde(default = "default_pointer_tolerance")]
+    pub pointer_tolerance: String,
     #[serde(default)]
     pub openai_compatible_base_url: Option<String>,
 }
@@ -99,6 +105,7 @@ impl Default for AppSettings {
             countdown_s: 5,
             voice_language: "auto".into(),
             voice_rate: 50,
+            pointer_tolerance: "standard".into(),
             openai_compatible_base_url: None,
         }
     }

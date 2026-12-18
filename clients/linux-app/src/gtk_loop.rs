@@ -15,7 +15,6 @@ use crate::confirm_ui::{ConfirmBridge, ConfirmOutcome, ConfirmPillState};
 use crate::draw::DrawBridge;
 use crate::gtk_host::{GtkEvent, GtkHost, UiSnapshot};
 use crate::history::{LocalMemory, TaskHistory, TaskRecord};
-use crate::overlay::OverlayHost;
 use crate::session_worker::{SessionCommand, SessionEvent, SessionHandle, SessionParams};
 use crate::settings::{self, OnboardingStep};
 use crate::state::{AppStatus, provider_display_name};
@@ -50,6 +49,8 @@ fn make_session_params(
         owner_token: owner_token.clone(),
         mode: ctrl.mode,
         drive_consent: ctrl.drive_consent,
+        confirm_risky: settings.confirm_risky,
+        assistive_pointer: settings.pointer_tolerance.eq_ignore_ascii_case("assistive"),
         private_app: ctrl.private_app.clone(),
         fake,
         speak: settings.speak_replies,
@@ -87,8 +88,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let (confirm_bridge, confirm_rx) = ConfirmBridge::new();
     let draw_bridge = DrawBridge::new();
     let mut confirm_pill = ConfirmPillState::default();
-    let mut overlay = OverlayHost::try_create();
-    let mut ptt_monitor = start_global_ptt_monitor();
+    let mut ptt_monitor = start_global_ptt_monitor(&settings.ptt_shortcut);
     let mut mic: Option<AudioCapture> = None;
     let mut recorded_pcm: Vec<i16> = Vec::new();
     let mut live_mic: Option<AudioCapture> = None;
@@ -273,8 +273,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             }
         }
 
-        // 2. Confirmations from brain.
-        while let Ok(pending) = confirm_rx.try_recv() {
+        // 2. Confirmations from brain (rendered natively inside GTK3 popover).
+        while let Ok(mut pending) = confirm_rx.try_recv() {
+            ConfirmPillState::apply_countdown_cap(&mut pending, settings.countdown_s);
             ctrl.status = AppStatus::Paused(pending.summary.clone());
             gtk.send_confirm(&pending);
             confirm_pill.show(pending);
@@ -285,16 +286,6 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 t.push_step("confirm_timeout", "Confirmation timed out (denied)");
             }
             dirty = true;
-        }
-        for (cx, cy) in overlay.poll_clicks() {
-            if let Some(outcome) = confirm_pill.click(cx, cy, now) {
-                match outcome {
-                    ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
-                    ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
-                    ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
-                }
-                dirty = true;
-            }
         }
 
         // 3. System tray events.
@@ -339,8 +330,16 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             dirty = true;
             match sev {
                 SessionEvent::Connection { status, detail, .. } => {
+                    let changed = conn_status != status;
                     conn_status = status;
                     conn_detail = detail;
+                    if changed {
+                        let _ = tools::write_readiness(
+                            &settings,
+                            tray.is_registered(),
+                            conn_status == "connected",
+                        );
+                    }
                 }
                 SessionEvent::Label(lbl) => {
                     let trimmed = lbl.trim();
@@ -706,10 +705,13 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     countdown_s,
                     voice_language,
                     voice_rate,
+                    pointer_tolerance,
+                    ptt_shortcut,
                     openai_compatible_base_url,
                     api_key_vendor,
                     api_key,
                 } => {
+                    let prev_shortcut = settings.ptt_shortcut.clone();
                     let p = provider.trim();
                     if !p.is_empty() {
                         settings.provider = p.to_string();
@@ -750,6 +752,20 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     }
                     if let Some(v) = voice_rate {
                         settings.voice_rate = v.min(100);
+                    }
+                    if let Some(tol) = pointer_tolerance {
+                        let t = tol.trim().to_ascii_lowercase();
+                        if t == "standard" || t == "assistive" {
+                            settings.pointer_tolerance = t;
+                        }
+                    }
+                    if let Some(sc) = ptt_shortcut
+                        && !sc.trim().is_empty()
+                    {
+                        settings.ptt_shortcut = sc.trim().to_string();
+                    }
+                    if settings.ptt_shortcut != prev_shortcut {
+                        ptt_monitor = start_global_ptt_monitor(&settings.ptt_shortcut);
                     }
                     if let Some(url) = openai_compatible_base_url {
                         let u = url.trim().to_string();
@@ -923,7 +939,6 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 &running_apps,
                 app_notes_json.as_deref(),
             );
-            overlay.sync(&ctrl.status, &ctrl.indicator(), &confirm_pill, now);
         }
 
         std::thread::sleep(Duration::from_millis(25));

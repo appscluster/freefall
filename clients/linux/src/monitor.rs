@@ -61,23 +61,138 @@ pub enum PttEvent {
     Released,
 }
 
+/// Parsed X11 keysym specification for a push-to-talk shortcut.
+/// Each entry in `modifier_groups` is an OR-set of acceptable keysyms (e.g.
+/// `[Control_L, Control_R]`), and every group plus one of `trigger_syms` must
+/// be held simultaneously.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PttShortcutSpec {
+    pub modifier_groups: Vec<Vec<u32>>,
+    pub trigger_syms: Vec<u32>,
+}
+
+/// Parse a human-readable shortcut like `"Ctrl+Space"`, `"Alt+Space"`,
+/// `"Super+Space"`, `"Ctrl+Shift+Space"`, `"Right Ctrl"`, `"Right Alt"`,
+/// or `"F8"`..`"F12"` into X11 keysyms. Unknown inputs safely fall back to
+/// `Ctrl+Space`.
+pub fn parse_ptt_shortcut(spec: &str) -> PttShortcutSpec {
+    let default_ctrl_space = || PttShortcutSpec {
+        modifier_groups: vec![vec![0xffe3, 0xffe4]],
+        trigger_syms: vec![0x0020],
+    };
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return default_ctrl_space();
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "right ctrl" | "rctrl" | "control_r" => {
+            return PttShortcutSpec {
+                modifier_groups: Vec::new(),
+                trigger_syms: vec![0xffe4],
+            };
+        }
+        "right alt" | "ralt" | "alt_r" => {
+            return PttShortcutSpec {
+                modifier_groups: Vec::new(),
+                trigger_syms: vec![0xffea, 0xfe03], // Alt_R or ISO_Level3_Shift
+            };
+        }
+        _ => {}
+    }
+
+    let parts: Vec<String> = trimmed
+        .split('+')
+        .map(|p| p.trim().to_ascii_lowercase())
+        .filter(|p| !p.is_empty())
+        .collect();
+    if parts.is_empty() {
+        return default_ctrl_space();
+    }
+
+    let mut modifier_groups: Vec<Vec<u32>> = Vec::new();
+    let mut trigger_syms: Option<Vec<u32>> = None;
+
+    for (idx, part) in parts.iter().enumerate() {
+        let is_last = idx + 1 == parts.len();
+        if !is_last {
+            match part.as_str() {
+                "ctrl" | "control" => modifier_groups.push(vec![0xffe3, 0xffe4]),
+                "alt" | "option" => modifier_groups.push(vec![0xffe9, 0xffea]),
+                "shift" => modifier_groups.push(vec![0xffe1, 0xffe2]),
+                "super" | "meta" | "logo" | "win" => modifier_groups.push(vec![0xffeb, 0xffec]),
+                _ => return default_ctrl_space(),
+            }
+        } else {
+            let syms = match part.as_str() {
+                "space" => vec![0x0020],
+                "tab" => vec![0xff09],
+                "return" | "enter" => vec![0xff0d],
+                "f1" => vec![0xffbe],
+                "f2" => vec![0xffbf],
+                "f3" => vec![0xffc0],
+                "f4" => vec![0xffc1],
+                "f5" => vec![0xffc2],
+                "f6" => vec![0xffc3],
+                "f7" => vec![0xffc4],
+                "f8" => vec![0xffc5],
+                "f9" => vec![0xffc6],
+                "f10" => vec![0xffc7],
+                "f11" => vec![0xffc8],
+                "f12" => vec![0xffc9],
+                "right ctrl" | "rctrl" => vec![0xffe4],
+                "right alt" | "ralt" => vec![0xffea, 0xfe03],
+                s if s.len() == 1 => {
+                    let ch = s.chars().next().unwrap();
+                    if ch.is_ascii_alphanumeric() {
+                        vec![ch as u32]
+                    } else {
+                        return default_ctrl_space();
+                    }
+                }
+                _ => return default_ctrl_space(),
+            };
+            trigger_syms = Some(syms);
+        }
+    }
+
+    match trigger_syms {
+        Some(t) if !t.is_empty() => PttShortcutSpec {
+            modifier_groups,
+            trigger_syms: t,
+        },
+        _ => default_ctrl_space(),
+    }
+}
+
 /// Edge-triggered chord tracker for push-to-talk on X11 (default Ctrl+Space).
-/// Ignores events from XTest slave devices.
+/// Supports zero, one, or multiple modifier groups and ignores events from
+/// XTest slave devices.
 #[derive(Debug, Clone)]
 pub struct PttTracker {
-    modifiers: Vec<u32>,
+    modifier_groups: Vec<Vec<u32>>,
+    mods_down: Vec<bool>,
     triggers: Vec<u32>,
-    mod_down: bool,
     trigger_down: bool,
     active: bool,
 }
 
 impl PttTracker {
     pub fn new(modifiers: Vec<u32>, triggers: Vec<u32>) -> Self {
+        let groups = if modifiers.is_empty() {
+            Vec::new()
+        } else {
+            vec![modifiers]
+        };
+        Self::with_groups(groups, triggers)
+    }
+
+    pub fn with_groups(modifier_groups: Vec<Vec<u32>>, triggers: Vec<u32>) -> Self {
+        let mods_down = vec![false; modifier_groups.len()];
         PttTracker {
-            modifiers,
+            modifier_groups,
+            mods_down,
             triggers,
-            mod_down: false,
             trigger_down: false,
             active: false,
         }
@@ -92,14 +207,22 @@ impl PttTracker {
             XI_RAW_KEY_RELEASE => false,
             _ => return None,
         };
-        if self.modifiers.contains(&detail) {
-            self.mod_down = pressed;
-        } else if self.triggers.contains(&detail) {
+        let mut matched = false;
+        for (idx, group) in self.modifier_groups.iter().enumerate() {
+            if group.contains(&detail) {
+                self.mods_down[idx] = pressed;
+                matched = true;
+            }
+        }
+        if self.triggers.contains(&detail) {
             self.trigger_down = pressed;
-        } else {
+            matched = true;
+        }
+        if !matched {
             return None;
         }
-        let now_active = self.mod_down && self.trigger_down;
+        let all_mods = self.mods_down.iter().all(|down| *down);
+        let now_active = all_mods && self.trigger_down;
         if now_active && !self.active {
             self.active = true;
             Some(PttEvent::Pressed)
@@ -380,5 +503,32 @@ mod tests {
         assert_eq!(shortcut_activated(PTT_SHORTCUT_ID), Some(Signal::PttStart));
         assert_eq!(shortcut_deactivated(PTT_SHORTCUT_ID), Some(Signal::PttEnd));
         assert_eq!(shortcut_deactivated(STOP_SHORTCUT_ID), None);
+    }
+
+    #[test]
+    fn parse_ptt_shortcut_supports_single_keys_and_multi_modifier_chords() {
+        let f9 = parse_ptt_shortcut("F9");
+        assert!(f9.modifier_groups.is_empty());
+        assert_eq!(f9.trigger_syms, vec![0xffc6]);
+
+        let chord = parse_ptt_shortcut("Ctrl+Shift+Space");
+        assert_eq!(chord.modifier_groups.len(), 2);
+        assert_eq!(chord.trigger_syms, vec![0x0020]);
+
+        let rctrl = parse_ptt_shortcut("Right Ctrl");
+        assert!(rctrl.modifier_groups.is_empty());
+        assert_eq!(rctrl.trigger_syms, vec![0xffe4]);
+
+        // Multi-modifier tracker requires BOTH modifier groups + trigger.
+        let mut tracker = PttTracker::with_groups(vec![vec![37, 105], vec![50, 62]], vec![65]);
+        assert_eq!(tracker.observe(XI_RAW_KEY_PRESS, 37, 3, &[]), None);
+        assert_eq!(tracker.observe(XI_RAW_KEY_PRESS, 65, 3, &[]), None); // Shift missing
+        assert_eq!(tracker.observe(XI_RAW_KEY_PRESS, 50, 3, &[]), Some(PttEvent::Pressed));
+        assert_eq!(tracker.observe(XI_RAW_KEY_RELEASE, 50, 3, &[]), Some(PttEvent::Released));
+
+        // Single-key tracker fires immediately on trigger press/release.
+        let mut single = PttTracker::with_groups(vec![], vec![75]);
+        assert_eq!(single.observe(XI_RAW_KEY_PRESS, 75, 3, &[]), Some(PttEvent::Pressed));
+        assert_eq!(single.observe(XI_RAW_KEY_RELEASE, 75, 3, &[]), Some(PttEvent::Released));
     }
 }

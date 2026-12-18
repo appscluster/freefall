@@ -18,7 +18,7 @@ use crate::owner;
 use crate::plan::{self, Mapping};
 use crate::privacy::{self, CaptureScope, FrameGuard, TargetBinding};
 use crate::protocol::*;
-use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, UserEvent, UserEventKind};
+use crate::safety::{self, ConfirmPolicy, Decision, InputArbiter, PointerTolerance, UserEvent, UserEventKind};
 use crate::transport::{Incoming, Transport};
 
 #[derive(Debug, Clone)]
@@ -42,6 +42,11 @@ pub struct ClientConfig {
     pub voice_out_capable: bool,
     /// Advertise the `draw` capability (Guide mode shapes, ink, answer cards).
     pub draw_capable: bool,
+    /// Forward `confirmations` preference in `session.create` (only an owner
+    /// app can turn confirmations off; `None` keeps brain default `true`).
+    pub confirmations: Option<bool>,
+    /// Sensitivity to raw pointer motion during Drive mode.
+    pub pointer_tolerance: PointerTolerance,
 }
 
 impl ClientConfig {
@@ -57,6 +62,8 @@ impl ClientConfig {
             live_capable: false,
             voice_out_capable: false,
             draw_capable: false,
+            confirmations: None,
+            pointer_tolerance: PointerTolerance::Standard,
         }
     }
 }
@@ -193,6 +200,7 @@ pub struct Client<T: Transport> {
 impl<T: Transport> Client<T> {
     pub fn new(cfg: ClientConfig, t: T, b: Backends) -> Self {
         let guard = FrameGuard::new(&cfg.scope);
+        let tolerance = cfg.pointer_tolerance;
         Client {
             cfg,
             t,
@@ -207,7 +215,7 @@ impl<T: Transport> Client<T> {
             tables: VecDeque::new(),
             last_table: None,
             table_serial: 0,
-            arbiter: InputArbiter::new(),
+            arbiter: InputArbiter::with_tolerance(tolerance),
             queue: VecDeque::new(),
             wake: None,
             finished: Vec::new(),
@@ -346,6 +354,7 @@ impl<T: Transport> Client<T> {
             target_app,
             capabilities,
             drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            confirmations: self.cfg.confirmations,
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
             owner_proof: None,

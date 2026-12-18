@@ -72,6 +72,10 @@ pub enum GtkEvent {
         #[serde(default)]
         voice_rate: Option<u8>,
         #[serde(default)]
+        pointer_tolerance: Option<String>,
+        #[serde(default)]
+        ptt_shortcut: Option<String>,
+        #[serde(default)]
         openai_compatible_base_url: Option<String>,
         #[serde(default)]
         api_key_vendor: Option<String>,
@@ -159,6 +163,7 @@ struct StatePayload<'a> {
     countdown_s: u8,
     voice_language: &'a str,
     voice_rate: u8,
+    pointer_tolerance: &'a str,
     openai_compatible_base_url: Option<&'a str>,
     tray_registered: bool,
     answer: Option<&'a str>,
@@ -314,6 +319,7 @@ impl GtkHost {
             countdown_s: snap.settings.countdown_s,
             voice_language: &snap.settings.voice_language,
             voice_rate: snap.settings.voice_rate,
+            pointer_tolerance: &snap.settings.pointer_tolerance,
             openai_compatible_base_url: snap.settings.openai_compatible_base_url.as_deref(),
             tray_registered: snap.tray_registered,
             answer: snap.answer,

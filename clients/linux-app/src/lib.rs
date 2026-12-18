@@ -60,6 +60,7 @@ pub struct AppArgs {
     pub yes: bool,
     pub ask: Option<String>,
     pub smoke_test: bool,
+    pub self_test: bool,
     pub help: bool,
 }
 
@@ -69,7 +70,7 @@ Freefall Linux Desktop App (tray indicator + Quick-Ask popover + managed brain)
 Usage: freefall-linux-app [options]
   --provider SPEC   model spec for the managed brain (e.g. fake:demo, ollama:qwen2.5vl)
   --decider SPEC    safety decider for the managed brain (e.g. local)
-  --stt SPEC        speech-to-text spec (e.g. parakeet:v3, whisper-local)
+  --stt SPEC        speech-to-text spec (e.g. whisper:small, parakeet:v3, whisper-local)
   --brain URL       connect to an existing loopback brain instead of starting one
   --port PORT       preferred loopback port for the managed brain (default 8765)
   --private NAME    confine capture/actions to one app (Private mode)
@@ -78,6 +79,7 @@ Usage: freefall-linux-app [options]
   --yes             auto-accept first-run recipient disclosure
   --ask TEXT        submit one prompt on launch and exit when it finishes
   --smoke-test      verify brain supervisor + tray + UI startup, then exit cleanly
+  --self-test       run offline Linux readiness checks, write readiness.json, and exit
   -h, --help        show this help text";
 
 pub fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<AppArgs, String> {
@@ -101,6 +103,7 @@ pub fn parse_args<I: IntoIterator<Item = String>>(iter: I) -> Result<AppArgs, St
             "--yes" => out.yes = true,
             "--ask" => out.ask = Some(it.next().ok_or("--ask needs a prompt")?),
             "--smoke-test" => out.smoke_test = true,
+            "--self-test" => out.self_test = true,
             other => return Err(format!("unknown flag: {other}\n\n{USAGE}")),
         }
     }
@@ -271,6 +274,16 @@ pub fn run_app(args: AppArgs) -> Result<(), String> {
     }
     if args.allow_drive {
         settings.allow_drive = true;
+    }
+
+    #[cfg(target_os = "linux")]
+    if args.self_test {
+        let _parsed_ptt = freefall_linux::monitor::parse_ptt_shortcut(&settings.ptt_shortcut);
+        let report = tools::write_readiness(&settings, false, false);
+        let json = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("failed to format readiness report: {e}"))?;
+        println!("{json}");
+        return Ok(());
     }
     // Local vision models (Ollama/LM Studio/vLLM) answer 2-3x faster at <=1280px wide.
     if is_local_vision_provider(&settings.provider) {
@@ -482,13 +495,13 @@ impl Drop for LocalSpeaker {
 }
 
 #[cfg(target_os = "linux")]
-pub(crate) fn start_global_ptt_monitor() -> freefall_linux::monitor::ChannelMonitor {
+pub(crate) fn start_global_ptt_monitor(ptt_shortcut: &str) -> freefall_linux::monitor::ChannelMonitor {
     use freefall_linux::display::{self, DisplayServer};
     use freefall_linux::monitor::ChannelMonitor;
 
     let (mon, tx) = ChannelMonitor::new();
     let started = match display::detect(&|k| std::env::var(k).ok()) {
-        DisplayServer::X11 => freefall_linux::x11::start_monitor(tx).is_ok(),
+        DisplayServer::X11 => freefall_linux::x11::start_monitor_with_shortcut(tx, ptt_shortcut).is_ok(),
         DisplayServer::Wayland => freefall_linux::portal_dbus::start_shortcut_monitor(tx).is_ok(),
         DisplayServer::None => false,
     };

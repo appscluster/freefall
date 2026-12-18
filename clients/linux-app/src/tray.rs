@@ -21,40 +21,59 @@ pub enum TrayAction {
 /// ARGB32 icon pixel size for `IconPixmap` (network byte order per SNI spec).
 pub const ICON_SIZE: i32 = 24;
 
-/// Render a crisp 24×24 ARGB32 ring+dot icon in big-endian byte order as
-/// required by `org.kde.StatusNotifierItem.IconPixmap`.
+/// Render a crisp 24×24 ARGB32 Canopy teardrop Drop icon in big-endian byte
+/// order as required by `org.kde.StatusNotifierItem.IconPixmap`.
 pub fn status_icon_argb32(status: &AppStatus) -> Vec<u8> {
     let (r, g, b): (u8, u8, u8) = match status {
-        AppStatus::Idle => (148, 163, 184),     // slate
+        AppStatus::Idle => (255, 98, 51),       // Canopy orange (#FF6233)
         AppStatus::Listening => (56, 189, 248), // sky blue
         AppStatus::Thinking => (129, 140, 248), // indigo
-        AppStatus::Working(_) => (34, 197, 94), // emerald (sharing active)
+        AppStatus::Working(_) => (255, 114, 70), // bright Canopy orange (#FF7246)
         AppStatus::Paused(_) => (245, 158, 11), // amber (confirm / paused)
         AppStatus::Error(_) => (239, 68, 68),   // red
-        AppStatus::Done(_) => (16, 185, 129),   // teal
+        AppStatus::Done(_) => (16, 185, 129),   // emerald
     };
     let mut buf = vec![0u8; (ICON_SIZE * ICON_SIZE * 4) as usize];
     let center = (ICON_SIZE as f32 - 1.0) / 2.0;
+    // Rotate coordinates by +45 deg so the teardrop tip points top-left (matching DropMark).
+    let cos45 = std::f32::consts::FRAC_1_SQRT_2;
     for y in 0..ICON_SIZE {
         for x in 0..ICON_SIZE {
             let dx = x as f32 - center;
             let dy = y as f32 - center;
-            let dist = (dx * dx + dy * dy).sqrt();
-            let alpha = if dist <= 5.2 {
-                255u8
-            } else if (8.0..=10.5).contains(&dist) {
-                235u8
-            } else if dist <= 11.2 && dist > 10.5 {
-                ((11.2 - dist) / 0.7 * 235.0) as u8
+            // Local coordinates: u along symmetry axis (negative = tip), v perpendicular.
+            let u = (dx + dy) * cos45;
+            let v = (-dx + dy) * cos45;
+            // Teardrop SDF approximation: circular bulb centered at u=+2.2 (r=6.4)
+            // tapering cleanly to a tip at u=-9.0.
+            let half_w = if u <= -9.0 || u >= 8.6 {
+                -1.0
+            } else if u < 2.2 {
+                let t = ((u + 9.0) / 11.2).clamp(0.0, 1.0);
+                6.4 * t.powf(0.72)
             } else {
-                0u8
+                let du = u - 2.2;
+                let sq = 6.4 * 6.4 - du * du;
+                if sq >= 0.0 { sq.sqrt() } else { -1.0 }
+            };
+            let dist_inside = half_w - v.abs();
+            let (alpha, pr, pg, pb) = if dist_inside >= 1.4 {
+                (255u8, r, g, b)
+            } else if dist_inside >= 0.0 {
+                // Crisp white border ring around the Canopy drop
+                (255u8, 250u8, 250u8, 252u8)
+            } else if dist_inside > -0.9 {
+                let a = ((dist_inside + 0.9) / 0.9 * 240.0).clamp(0.0, 240.0) as u8;
+                (a, 250u8, 250u8, 252u8)
+            } else {
+                (0u8, 0u8, 0u8, 0u8)
             };
             let idx = ((y * ICON_SIZE + x) * 4) as usize;
             // SNI IconPixmap uses network byte order: A, R, G, B.
             buf[idx] = alpha;
-            buf[idx + 1] = r;
-            buf[idx + 2] = g;
-            buf[idx + 3] = b;
+            buf[idx + 1] = pr;
+            buf[idx + 2] = pg;
+            buf[idx + 3] = pb;
         }
     }
     buf
@@ -310,10 +329,10 @@ mod tests {
         assert_eq!(idle.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
         assert_ne!(idle, working);
         assert_ne!(working, error);
-        // Center pixel is opaque (alpha == 255) and carries the status RGB.
-        let center = ((12 * ICON_SIZE + 12) * 4) as usize;
+        // Center pixel of the Canopy drop bulb is opaque (alpha == 255) and carries the status RGB.
+        let center = ((13 * ICON_SIZE + 13) * 4) as usize;
         assert_eq!(working[center], 255);
-        assert_eq!(&working[center + 1..center + 4], &[34, 197, 94]);
+        assert_eq!(&working[center + 1..center + 4], &[255, 114, 70]);
         // Corner pixel is transparent (alpha == 0).
         assert_eq!(working[0], 0);
     }
