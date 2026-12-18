@@ -159,10 +159,16 @@ window {
     background-color: #243047;
     color: #ffffff;
 }
+.mic-btn:disabled, .mic-btn:disabled label {
+    background-color: #191e28;
+    border-color: #2c3445;
+    color: #8c9ab2;
+    opacity: 1.0;
+}
 .mic-btn-listening {
-    background-color: #dc2626;
+    background-color: #16a34a;
     background-image: none;
-    border: 1px solid #f87171;
+    border: 1px solid #22c55e;
     border-radius: 9px;
     color: #ffffff;
     min-height: 34px;
@@ -172,7 +178,7 @@ window {
     box-shadow: none;
 }
 .mic-btn-listening:hover {
-    background-color: #ef4444;
+    background-color: #22c55e;
 }
 .mode-btn {
     background-color: #1b202b;
@@ -194,15 +200,17 @@ window {
     border-color: #3b82f6;
     color: #ffffff;
 }
-.mode-btn:disabled {
-    color: #96a2b8;
+.mode-btn:disabled, .mode-btn:disabled label {
+    color: #9ba8bf;
     background-color: #191e28;
-    border-color: #272f3f;
+    border-color: #2c3445;
+    opacity: 1.0;
 }
-.mode-btn:checked:disabled {
-    color: #dbeafe;
+.mode-btn:checked:disabled, .mode-btn:checked:disabled label {
+    color: #e0ecff;
     background-color: #1e3a6e;
     border-color: #3b82f6;
+    opacity: 1.0;
 }
 .panel-box {
     background-color: #0e1116;
@@ -986,7 +994,7 @@ class FreefallWindow(Gtk.Window):
             # Mic button state + talk hint
             mctx = self.mic_btn.get_style_context()
             if self._listening:
-                self.mic_btn.set_label("Stop Mic")
+                self.mic_btn.set_label("Send Voice")
                 mctx.remove_class("mic-btn")
                 mctx.add_class("mic-btn-listening")
             else:
@@ -1030,7 +1038,12 @@ class FreefallWindow(Gtk.Window):
 
             # Action button + spinner
             actx = self.action_btn.get_style_context()
-            if self._active:
+            if self._listening:
+                self.action_btn.set_label("Cancel")
+                actx.remove_class("run-btn")
+                actx.add_class("stop-btn")
+                self.spinner.start()
+            elif self._active:
                 self.action_btn.set_label("Stop")
                 actx.remove_class("run-btn")
                 actx.add_class("stop-btn")

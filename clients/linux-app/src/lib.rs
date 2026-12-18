@@ -789,11 +789,18 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                     gtk.send_toggle_visible();
                 }
                 TrayAction::StopTask => {
+                    speaker.stop();
+                    if let Some(mut cap) = mic.take() {
+                        cap.stop();
+                        recorded_pcm.clear();
+                    }
                     confirm_pill.deny();
                     if let Some(run) = &active_run {
                         run.cancel.store(true, Ordering::SeqCst);
-                        dirty = true;
+                    } else if ctrl.status.is_active() {
+                        ctrl.mark_stopped();
                     }
+                    dirty = true;
                 }
             }
         }
@@ -827,7 +834,7 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                         let samples = std::mem::take(&mut recorded_pcm);
                         if samples.len() < 2400 {
                             ctrl.status = AppStatus::Idle;
-                            feedback = Some("Recording too short — click Talk, speak, then click Stop Mic.".into());
+                            feedback = Some("Recording too short — click Talk, speak, then click Send Voice.".into());
                             feedback_is_error = false;
                         } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
                             ctrl.status = AppStatus::Idle;
@@ -861,7 +868,7 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                                 recorded_pcm.clear();
                                 mic = Some(cap);
                                 ctrl.status = AppStatus::Listening;
-                                ctrl.push_step("Listening... speak now, then click Stop Mic");
+                                ctrl.push_step("Listening... speak now, then click Send Voice (or Cancel)");
                                 feedback = None;
                                 feedback_is_error = false;
                             }
@@ -879,15 +886,27 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                 }
                 GtkEvent::Stop => {
                     speaker.stop();
-                    if let Some(mut cap) = mic.take() {
+                    let was_listening = if let Some(mut cap) = mic.take() {
                         cap.stop();
                         recorded_pcm.clear();
-                    }
+                        true
+                    } else {
+                        false
+                    };
                     confirm_pill.deny();
                     if let Some(run) = &active_run {
                         run.cancel.store(true, Ordering::SeqCst);
+                        feedback = Some("Stopping task...".into());
+                    } else {
+                        if ctrl.status.is_active() {
+                            ctrl.mark_stopped();
+                        }
+                        feedback = Some(if was_listening {
+                            "Cancelled voice recording.".into()
+                        } else {
+                            "Stopped.".into()
+                        });
                     }
-                    feedback = Some("Stopping task...".into());
                     feedback_is_error = false;
                 }
                 GtkEvent::Escape { double } => {
@@ -896,6 +915,8 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                         cap.stop();
                         recorded_pcm.clear();
                         ctrl.status = AppStatus::Idle;
+                        feedback = Some("Cancelled voice recording (Esc).".into());
+                        feedback_is_error = false;
                     }
                     if confirm_pill.deny().is_some() {
                         ctrl.push_step("Confirmation cancelled (Esc)");
@@ -906,6 +927,8 @@ fn run_gtk_loop(ctx: InteractiveContext, mut gtk: gtk_host::GtkHost) -> Result<(
                     if double {
                         if let Some(run) = &active_run {
                             run.cancel.store(true, Ordering::SeqCst);
+                        } else if ctrl.status.is_active() {
+                            ctrl.mark_stopped();
                         }
                         feedback = Some("Stopped (Esc twice)".into());
                         feedback_is_error = false;
@@ -1208,11 +1231,14 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
                     dirty = true;
                 }
                 TrayAction::StopTask => {
+                    speaker.stop();
                     confirm_pill.deny();
                     if let Some(run) = &active_run {
                         run.cancel.store(true, Ordering::SeqCst);
-                        dirty = true;
+                    } else if ctrl.status.is_active() {
+                        ctrl.mark_stopped();
                     }
+                    dirty = true;
                 }
             }
         }

@@ -22,8 +22,8 @@ pub const MODEL_PRESETS: [(&str, &str); 5] = [
 
 /// Speech-to-text presets offered in Settings > Voice.
 pub const STT_PRESETS: [(&str, &str); 5] = [
-    ("Parakeet v3 (on-device, local)", "parakeet:v3"),
     ("Whisper Small (on-device, local)", "whisper:small"),
+    ("Parakeet v3 (on-device, local)", "parakeet:v3"),
     ("Local Whisper Server (localhost)", "whisper-local"),
     ("OpenAI Transcribe (cloud, needs key)", "openai:gpt-4o-mini-transcribe"),
     ("Off (text only)", "off"),
@@ -50,7 +50,7 @@ impl Default for AppSettings {
         Self {
             provider: "fake:demo".into(),
             decider: "local".into(),
-            stt: "parakeet:v3".into(),
+            stt: "whisper:small".into(),
             private_app: None,
             allow_drive: false,
             speak_replies: false,
