@@ -85,6 +85,10 @@ fn another_freefall(error: String) -> String {
 /// Drains the user's input since the last call (the OS monitor).
 pub type UserMonitor = Box<dyn FnMut() -> Vec<UserEvent>>;
 
+/// Interactive confirmation callback (`confirm.request` -> approved).
+/// Returning `false` (or stopping before/during the prompt) denies the action.
+pub type ConfirmHandler = Box<dyn FnMut(&ConfirmRequest) -> bool>;
+
 const KEEP_FRAMES: usize = 16;
 const KEEP_TABLES: usize = 8;
 
@@ -144,6 +148,8 @@ pub struct Client<T: Transport> {
     /// brain messages and before every command, so takeover and Esc twice
     /// fire while a batch runs.
     monitor: Option<UserMonitor>,
+    /// Optional interactive confirmation callback (TTY prompt or desktop UI).
+    confirm_handler: Option<ConfirmHandler>,
     /// Local-only notes (never sent to the brain or a model).
     pub log: Vec<String>,
     pub said: Vec<String>,
@@ -175,6 +181,7 @@ impl<T: Transport> Client<T> {
             finished: Vec::new(),
             stopped: false,
             monitor: None,
+            confirm_handler: None,
             log: Vec::new(),
             said: Vec::new(),
             labels: Vec::new(),
@@ -189,6 +196,10 @@ impl<T: Transport> Client<T> {
 
     pub fn stopped(&self) -> bool {
         self.stopped
+    }
+
+    pub fn set_confirm_handler(&mut self, handler: ConfirmHandler) {
+        self.confirm_handler = Some(handler);
     }
 
     fn send(&mut self, kind: &str, data: &impl Serialize) -> Result<(), String> {
@@ -427,7 +438,15 @@ impl<T: Transport> Client<T> {
                 self.run_queue()?;
             }
             BrainEvent::ConfirmRequest(r) => {
-                let approved = self.cfg.confirm == ConfirmPolicy::Approve && !self.stopped;
+                let approved = if self.stopped {
+                    false
+                } else if let Some(mut handler) = self.confirm_handler.take() {
+                    let yes = handler(r);
+                    self.confirm_handler = Some(handler);
+                    yes && !self.stopped && self.poll_user()? != Decision::KillAll
+                } else {
+                    self.cfg.confirm == ConfirmPolicy::Approve
+                };
                 self.log.push(format!("confirm {:?}: {}", approved, r.summary));
                 self.send(
                     ev::CONFIRM_REPLY,
@@ -812,5 +831,81 @@ mod tests {
         assert_eq!(refusal_hint(&[]), None, "nothing to post");
         let mixed = [planned("click 1 1"), planned("press a")].concat();
         assert_eq!(refusal_hint(&mixed), None, "both families: no guess");
+    }
+
+    #[test]
+    fn confirm_handler_controls_approval_and_escape_twice_still_denies() {
+        use crate::fakes;
+        use crate::safety::UserEventKind;
+        use crate::transport::{Incoming, mem_pair};
+
+        let run_case = |handler: Option<ConfirmHandler>, kill_during: bool| -> bool {
+            let (client_end, mut brain) = mem_pair();
+            let created = encode(
+                ev::SESSION_CREATED,
+                Some("s_1"),
+                0.0,
+                1,
+                &json!({"session": "s_1", "brain": "test"}),
+            );
+            brain.send_text(created).unwrap();
+            let mut c = Client::new(
+                ClientConfig::new("freefall-linux/0.3"),
+                client_end,
+                fakes::backends(None).0,
+            );
+            if let Some(h) = handler {
+                c.set_confirm_handler(h);
+            }
+            if kill_during {
+                let mut sent = false;
+                c.set_user_monitor(Box::new(move || {
+                    if !sent {
+                        sent = true;
+                        vec![
+                            UserEvent {
+                                kind: UserEventKind::KeyDown { escape: true },
+                                tag: 0,
+                                t: 1.0,
+                            },
+                            UserEvent {
+                                kind: UserEventKind::KeyDown { escape: true },
+                                tag: 0,
+                                t: 1.2,
+                            },
+                        ]
+                    } else {
+                        Vec::new()
+                    }
+                }));
+            }
+            c.start(Duration::from_secs(1)).unwrap();
+            let _ = brain.recv(Duration::from_secs(1)).unwrap(); // session.create
+            let req = encode(
+                ev::CONFIRM_REQUEST,
+                Some("s_1"),
+                1.0,
+                2,
+                &json!({"confirm_id": "cf_1", "summary": "Send email", "countdown_s": 30.0}),
+            );
+            brain.send_text(req).unwrap();
+            c.pump(Duration::from_secs(1)).unwrap();
+            loop {
+                if let Some(Incoming::Text(msg)) = brain.recv(Duration::from_secs(1)).unwrap() {
+                    let v: Value = serde_json::from_str(&msg).unwrap();
+                    if v["type"] == ev::CONFIRM_REPLY {
+                        return v["data"]["approved"].as_bool().unwrap();
+                    }
+                }
+            }
+        };
+
+        assert!(!run_case(None, false), "default headless fails closed");
+        assert!(run_case(Some(Box::new(|r| r.summary == "Send email")), false));
+        assert!(!run_case(Some(Box::new(|_| false)), false));
+        assert!(
+            !run_case(Some(Box::new(|_| true)), true),
+            "Esc twice during confirm denies even if handler returned true"
+        );
     }
 }

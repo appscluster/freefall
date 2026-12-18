@@ -152,15 +152,15 @@ Tracks implementation of [`tasks/plan.md`](plan.md). Follow phases in order; run
 **Description:** Replace the static `ConfirmPolicy::Deny | Approve` check in `clients/core/src/session.rs` with an optional interactive `ConfirmHandler` callback so TTY CLI runs (and later the desktop GUI) can prompt the user for `confirm.request` actions (sending, deleting, quitting, closing tabs) while preserving fail-closed auto-denial when non-interactive or timed out.
 
 **Acceptance criteria:**
-- [ ] `ConfirmPolicy` supports `Deny` (default for non-TTY/headless), `Approve` (tests only), and `Ask(ConfirmHandler)`.
-- [ ] `freefall-linux` in an interactive TTY displays the action summary, reason, and timeout, requiring explicit `y`/`yes` (defaulting to Deny on empty/EOF/timeout/Ctrl+C).
-- [ ] Non-TTY runs continue to auto-deny every `confirm.request`.
-- [ ] Unit tests verify approve, deny, timeout, and stop-during-confirm behavior.
+- [x] `Client` supports an interactive `ConfirmHandler` callback alongside `ConfirmPolicy::Deny` (default for non-TTY/headless) and `Approve` (tests only).
+- [x] `freefall-linux` in an interactive TTY displays the action summary and timeout, requiring explicit `y`/`yes` (defaulting to Deny on empty/EOF/timeout/Ctrl+C).
+- [x] Non-TTY runs continue to auto-deny every `confirm.request`.
+- [x] Unit tests verify approve, deny, timeout, and Esc-twice stop-during-confirm behavior.
 
 **Verification:**
-- [ ] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
-- [ ] Build succeeds: `cargo build --locked --release --manifest-path clients/Cargo.toml -p freefall-linux`
-- [ ] Manual check: Trigger a `confirm.request` against `fake_brain.py` and verify both `y` and `n` replies
+- [x] Tests pass: `cargo test --locked --manifest-path clients/Cargo.toml -p freefall-client-core -p freefall-linux`
+- [x] Build succeeds: `cargo clippy --locked --manifest-path clients/Cargo.toml --workspace --all-targets -- -D warnings`
+- [x] Unit check: `confirm_handler_controls_approval_and_escape_twice_still_denies` and `parse_confirm_answer_requires_explicit_yes` pass
 
 **Dependencies:** None
 

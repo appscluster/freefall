@@ -19,7 +19,7 @@ use crate::fakes;
 use crate::owner;
 use crate::privacy::{CaptureScope, TargetBinding, private_display};
 use crate::protocol::{BrainEvent, DEFAULT_BRAIN_URL, Mode};
-use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, UserMonitor};
+use crate::session::{ANOTHER_FREEFALL, Client, ClientConfig, ConfirmHandler, UserMonitor};
 use crate::transport::{Transport, WsTransport};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -167,6 +167,9 @@ pub struct RunHooks {
     /// the bundled brain). None: the token a launcher put in the environment
     /// for this brain URL, if any (`owner::from_env`).
     pub owner_token: Option<String>,
+    /// Interactive confirmation callback (`confirm.request`). `None` fails
+    /// closed and auto-denies every confirmation (headless / non-TTY runs).
+    pub confirm_handler: Option<ConfirmHandler>,
 }
 
 impl RunHooks {
@@ -178,8 +181,39 @@ impl RunHooks {
             user_events: Box::new(Vec::new),
             consent: None,
             owner_token: None,
+            confirm_handler: None,
         }
     }
+}
+
+/// Parse an interactive confirmation answer: only explicit `"y"` or `"yes"`
+/// (case-insensitive) approves; empty input, EOF, or anything else denies.
+pub fn parse_confirm_answer(answer: Option<&str>) -> bool {
+    answer.is_some_and(|raw| matches!(raw.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+}
+
+/// Interactive terminal confirmation handler when stdin and stderr are both
+/// terminals; returns `None` (fail-closed auto-deny) in non-TTY / piped runs.
+pub fn terminal_confirm_handler() -> Option<ConfirmHandler> {
+    use std::io::{BufRead, IsTerminal, Write};
+
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return None;
+    }
+    Some(Box::new(|req| {
+        let started = Instant::now();
+        let mut err = std::io::stderr();
+        let _ = write!(
+            err,
+            "\n[confirm] {} (timeout {:.0}s) — type y and Enter to allow, anything else denies: ",
+            req.summary, req.countdown_s
+        );
+        let _ = err.flush();
+        let mut line = String::new();
+        let read = std::io::stdin().lock().read_line(&mut line);
+        let within_timeout = req.countdown_s <= 0.0 || started.elapsed().as_secs_f64() <= req.countdown_s;
+        within_timeout && read.ok().filter(|&n| n > 0).is_some() && parse_confirm_answer(Some(&line))
+    }))
 }
 
 /// Connect, send one request, answer the brain until the task ends or time is up.
@@ -236,6 +270,9 @@ pub fn run_with_output(
     let t = WsTransport::connect(&a.brain, Duration::from_secs(5))?;
     let mut c = Client::new(cfg, t, backends);
     c.set_user_monitor(hooks.user_events);
+    if let Some(handler) = hooks.confirm_handler {
+        c.set_confirm_handler(handler);
+    }
     let created = c.start(Duration::from_secs(5))?;
     output(format!("session {} with {}", created.session, created.brain));
     if verified {
@@ -885,5 +922,16 @@ mod tests {
         .unwrap();
         run_with("freefall-linux/0.3", &a, backends, RunHooks::fake()).unwrap();
         assert_eq!(brain.join().unwrap(), Some(2));
+    }
+
+    #[test]
+    fn parse_confirm_answer_requires_explicit_yes() {
+        for yes in ["y", "Y", "yes", " YES \n", "  y  "] {
+            assert!(parse_confirm_answer(Some(yes)), "{yes:?}");
+        }
+        for no in ["", " ", "\n", "n", "no", "nope", "yeah", "1", "true"] {
+            assert!(!parse_confirm_answer(Some(no)), "{no:?}");
+        }
+        assert!(!parse_confirm_answer(None));
     }
 }
