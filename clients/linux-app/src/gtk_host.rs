@@ -14,7 +14,7 @@ use std::sync::mpsc::{self, Receiver};
 use serde::{Deserialize, Serialize};
 
 use crate::confirm_ui::PendingConfirm;
-use crate::settings::{AppSettings, MODEL_PRESETS};
+use crate::settings::{AppSettings, MODEL_PRESETS, STT_PRESETS};
 use crate::state::AppController;
 
 const GTK_SCRIPT: &str = include_str!("gtk_ui.py");
@@ -27,6 +27,8 @@ pub enum GtkEvent {
     Submit {
         prompt: String,
     },
+    ToggleMic,
+    TestSpeak,
     Stop,
     SetMode {
         mode: String,
@@ -36,8 +38,12 @@ pub enum GtkEvent {
     },
     SaveSettings {
         provider: String,
+        #[serde(default)]
+        stt: String,
         private_app: String,
         allow_drive: bool,
+        #[serde(default)]
+        speak_replies: bool,
         api_key: String,
     },
     AcceptOnboarding {
@@ -62,8 +68,12 @@ struct StatePayload<'a> {
     status_label: &'a str,
     badge: String,
     active: bool,
+    listening: bool,
     mode: &'a str,
     provider: &'a str,
+    stt: &'a str,
+    speak_replies: bool,
+    ptt_shortcut: &'a str,
     private_app: Option<&'a str>,
     drive_consent: bool,
     tray_registered: bool,
@@ -71,6 +81,7 @@ struct StatePayload<'a> {
     feedback_is_error: bool,
     steps: &'a [String],
     presets: Vec<(String, String)>,
+    stt_presets: Vec<(String, String)>,
 }
 
 /// Build the model preset list, ensuring the user's currently selected model
@@ -80,7 +91,7 @@ pub fn build_presets(current_provider: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let trimmed = current_provider.trim();
     if !trimmed.is_empty() && !MODEL_PRESETS.iter().any(|(_, spec)| *spec == trimmed) {
-        out.push((format!("Selected ({trimmed})"), trimmed.to_string()));
+        out.push(("Current model".to_string(), trimmed.to_string()));
     }
     for (label, spec) in MODEL_PRESETS {
         out.push((label.to_string(), spec.to_string()));
@@ -160,6 +171,7 @@ impl GtkHost {
         view: &str,
         ctrl: &AppController,
         settings: &AppSettings,
+        listening: bool,
         tray_registered: bool,
         feedback: Option<&str>,
         feedback_is_error: bool,
@@ -170,8 +182,12 @@ impl GtkHost {
             status_label: ctrl.status.label(),
             badge: ctrl.indicator().badge_text(),
             active: ctrl.status.is_active(),
+            listening,
             mode: ctrl.mode.as_str(),
             provider: &settings.provider,
+            stt: &settings.stt,
+            speak_replies: settings.speak_replies,
+            ptt_shortcut: &settings.ptt_shortcut,
             private_app: ctrl.private_app.as_deref(),
             drive_consent: ctrl.drive_consent,
             tray_registered,
@@ -179,6 +195,10 @@ impl GtkHost {
             feedback_is_error,
             steps: &ctrl.steps,
             presets: build_presets(&settings.provider),
+            stt_presets: STT_PRESETS
+                .iter()
+                .map(|(l, s)| ((*l).to_string(), (*s).to_string()))
+                .collect(),
         };
         if let Ok(line) = serde_json::to_string(&payload) {
             let _ = writeln!(self.stdin, "{line}");

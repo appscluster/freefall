@@ -20,6 +20,15 @@ pub const MODEL_PRESETS: [(&str, &str); 5] = [
     ("Google Gemini 2.5 Flash", "gemini:gemini-2.5-flash"),
 ];
 
+/// Speech-to-text presets offered in Settings > Voice.
+pub const STT_PRESETS: [(&str, &str); 5] = [
+    ("Parakeet v3 (on-device, local)", "parakeet:v3"),
+    ("Whisper Small (on-device, local)", "whisper:small"),
+    ("Local Whisper Server (localhost)", "whisper-local"),
+    ("OpenAI Transcribe (cloud, needs key)", "openai:gpt-4o-mini-transcribe"),
+    ("Off (text only)", "off"),
+];
+
 /// Non-secret user preferences stored at `~/.config/freefall/linux-app.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +38,8 @@ pub struct AppSettings {
     pub stt: String,
     pub private_app: Option<String>,
     pub allow_drive: bool,
+    #[serde(default)]
+    pub speak_replies: bool,
     pub ptt_shortcut: String,
     pub disclosure_accepted: bool,
     pub onboarding_done: bool,
@@ -39,9 +50,10 @@ impl Default for AppSettings {
         Self {
             provider: "fake:demo".into(),
             decider: "local".into(),
-            stt: "off".into(),
+            stt: "parakeet:v3".into(),
             private_app: None,
             allow_drive: false,
+            speak_replies: false,
             ptt_shortcut: "Ctrl+Space".into(),
             disclosure_accepted: false,
             onboarding_done: false,

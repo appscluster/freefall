@@ -143,6 +143,37 @@ window {
 .stop-btn:hover {
     background-color: #ef4444;
 }
+.mic-btn {
+    background-color: #1b2230;
+    background-image: none;
+    border: 1px solid #3b82f6;
+    border-radius: 9px;
+    color: #93c5fd;
+    min-height: 34px;
+    padding: 4px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+    box-shadow: none;
+}
+.mic-btn:hover {
+    background-color: #243047;
+    color: #ffffff;
+}
+.mic-btn-listening {
+    background-color: #dc2626;
+    background-image: none;
+    border: 1px solid #f87171;
+    border-radius: 9px;
+    color: #ffffff;
+    min-height: 34px;
+    padding: 4px 12px;
+    font-size: 12.5px;
+    font-weight: 700;
+    box-shadow: none;
+}
+.mic-btn-listening:hover {
+    background-color: #ef4444;
+}
 .mode-btn {
     background-color: #1b202b;
     background-image: none;
@@ -229,6 +260,19 @@ window {
     font-size: 12px;
     font-weight: 600;
 }
+scrollbar {
+    background-color: #0d121c;
+    border: none;
+}
+scrollbar slider {
+    background-color: #334155;
+    border-radius: 4px;
+    min-width: 6px;
+    min-height: 24px;
+}
+scrollbar slider:hover {
+    background-color: #475569;
+}
 .footer-bar {
     background-color: #171b23;
     border-top: 1px solid #242b38;
@@ -276,8 +320,16 @@ class FreefallWindow(Gtk.Window):
         self._first_focus_done = False
         self._tray_registered = False
         self._active = False
+        self._listening = False
         self._drive_consent = False
         self._current_mode = "dry-run"
+        self._stt_presets: list[tuple[str, str]] = [
+            ("Parakeet v3 (on-device, local)", "parakeet:v3"),
+            ("Whisper Small (on-device, local)", "whisper:small"),
+            ("Local Whisper Server (localhost)", "whisper-local"),
+            ("OpenAI Transcribe (cloud, needs key)", "openai:gpt-4o-mini-transcribe"),
+            ("Off (text only)", "off"),
+        ]
         self._onboarding_step = "model"
         self._confirm_id: str | None = None
         self._confirm_deadline: float = 0.0
@@ -354,9 +406,16 @@ class FreefallWindow(Gtk.Window):
         box.set_margin_start(16)
         box.set_margin_end(16)
 
-        # Prompt input + Run/Stop
+        # Mic button + Prompt input + Run/Stop
         ask_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         box.pack_start(ask_row, False, False, 0)
+
+        self.mic_btn = Gtk.Button(label="Talk")
+        self.mic_btn.get_style_context().add_class("mic-btn")
+        self.mic_btn.set_tooltip_text("Click to talk (or hold Ctrl+Space from any app)")
+        self.mic_btn.connect("clicked", lambda _b: send_event({"type": "toggle_mic"}))
+        set_pointer_cursor(self.mic_btn)
+        ask_row.pack_start(self.mic_btn, False, False, 0)
 
         self.ask_entry = Gtk.Entry()
         self.ask_entry.set_placeholder_text("Ask Freefall to do something...")
@@ -370,6 +429,12 @@ class FreefallWindow(Gtk.Window):
         set_pointer_cursor(self.action_btn)
         ask_row.pack_end(self.action_btn, False, False, 0)
 
+        # Talk shortcut hint
+        self.talk_hint = Gtk.Label(label='Hold Ctrl+Space to talk from any app  ·  Instant: "scroll down"')
+        self.talk_hint.set_xalign(0.0)
+        self.talk_hint.get_style_context().add_class("muted-label")
+        box.pack_start(self.talk_hint, False, False, 0)
+
         # Mode segmented buttons
         mode_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         mode_row.set_homogeneous(True)
@@ -380,7 +445,7 @@ class FreefallWindow(Gtk.Window):
             ("dry-run", "Dry-run", "Plans actions without clicking or typing"),
             ("background", "Background", "Acts on one private app via accessibility without moving the mouse"),
             ("guide", "Guide", "Draws annotations and answer cards; never clicks or types"),
-            ("drive", "Drive", "Posts real mouse and keyboard input (requires opt-in in Settings)"),
+            ("drive", "Drive", "Controls your real mouse and keyboard (requires Allow Drive in Settings)"),
         ]
         for key, label, tip in mode_meta:
             btn = Gtk.ToggleButton(label=label)
@@ -390,6 +455,12 @@ class FreefallWindow(Gtk.Window):
             set_pointer_cursor(btn)
             mode_row.pack_start(btn, True, True, 0)
             self.mode_buttons[key] = btn
+
+        self.mode_note = Gtk.Label(label="Dry-run plans steps without clicking or typing.")
+        self.mode_note.set_xalign(0.0)
+        self.mode_note.set_line_wrap(True)
+        self.mode_note.get_style_context().add_class("muted-label")
+        box.pack_start(self.mode_note, False, False, 0)
 
         # Optional Private-mode target app row (shown when Background selected or private app set)
         self.private_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
@@ -476,11 +547,17 @@ class FreefallWindow(Gtk.Window):
         return box
 
     def _build_settings_page(self) -> Gtk.Widget:
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        outer = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+        outer.pack_start(scroll, True, True, 0)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         box.set_margin_top(14)
         box.set_margin_bottom(14)
         box.set_margin_start(16)
         box.set_margin_end(16)
+        scroll.add(box)
 
         heading = Gtk.Label(label="Settings")
         heading.set_xalign(0.0)
@@ -502,24 +579,48 @@ class FreefallWindow(Gtk.Window):
         self.settings_provider_entry.get_style_context().add_class("ask-entry")
         box.pack_start(self.settings_provider_entry, False, False, 0)
 
-        # Private app
-        p_lbl = Gtk.Label(label="Private-mode app (optional)")
-        p_lbl.set_xalign(0.0)
-        p_lbl.get_style_context().add_class("field-label")
-        box.pack_start(p_lbl, False, False, 0)
+        # Voice & Speech-to-Text
+        v_lbl = Gtk.Label(label="Voice — Speech to text (Hold Ctrl+Space or click Talk)")
+        v_lbl.set_xalign(0.0)
+        v_lbl.get_style_context().add_class("field-label")
+        box.pack_start(v_lbl, False, False, 0)
 
-        self.settings_private_entry = Gtk.Entry()
-        self.settings_private_entry.set_placeholder_text("Leave blank for full screen, or enter an app name")
-        self.settings_private_entry.get_style_context().add_class("ask-entry")
-        box.pack_start(self.settings_private_entry, False, False, 0)
+        self.stt_combo = Gtk.ComboBoxText()
+        box.pack_start(self.stt_combo, False, False, 0)
 
-        # Allow Drive switch
+        speak_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
+        s_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        s_lbl = Gtk.Label(label="Speak replies aloud")
+        s_lbl.set_xalign(0.0)
+        s_lbl.get_style_context().add_class("field-label")
+        s_sub = Gtk.Label(label="Speaks replies locally (spd-say) or streams voice_out; Esc stops at once")
+        s_sub.set_xalign(0.0)
+        s_sub.set_line_wrap(True)
+        s_sub.get_style_context().add_class("muted-label")
+        s_col.pack_start(s_lbl, False, False, 0)
+        s_col.pack_start(s_sub, False, False, 0)
+        speak_row.pack_start(s_col, True, True, 0)
+
+        test_voice_btn = Gtk.Button(label="Test")
+        test_voice_btn.get_style_context().add_class("ghost-btn")
+        test_voice_btn.set_valign(Gtk.Align.CENTER)
+        test_voice_btn.connect("clicked", lambda _b: send_event({"type": "test_speak"}))
+        set_pointer_cursor(test_voice_btn)
+        speak_row.pack_end(test_voice_btn, False, False, 0)
+
+        self.speak_switch = Gtk.Switch()
+        self.speak_switch.set_valign(Gtk.Align.CENTER)
+        set_pointer_cursor(self.speak_switch)
+        speak_row.pack_end(self.speak_switch, False, False, 0)
+        box.pack_start(speak_row, False, False, 0)
+
+        # Allow Drive switch (placed high in Settings so mouse/keyboard opt-in is immediately visible)
         drive_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         d_col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        d_lbl = Gtk.Label(label="Allow Drive mode")
+        d_lbl = Gtk.Label(label="Allow Drive mode (Mouse & Keyboard control)")
         d_lbl.set_xalign(0.0)
         d_lbl.get_style_context().add_class("field-label")
-        d_sub = Gtk.Label(label="Lets Freefall move your mouse and type when Drive mode is selected")
+        d_sub = Gtk.Label(label="Lets Freefall move your mouse, click, and type via XTest/Portal. Esc twice stops.")
         d_sub.set_xalign(0.0)
         d_sub.set_line_wrap(True)
         d_sub.get_style_context().add_class("muted-label")
@@ -532,6 +633,17 @@ class FreefallWindow(Gtk.Window):
         set_pointer_cursor(self.drive_switch)
         drive_row.pack_end(self.drive_switch, False, False, 0)
         box.pack_start(drive_row, False, False, 0)
+
+        # Private app
+        p_lbl = Gtk.Label(label="Private-mode app (optional)")
+        p_lbl.set_xalign(0.0)
+        p_lbl.get_style_context().add_class("field-label")
+        box.pack_start(p_lbl, False, False, 0)
+
+        self.settings_private_entry = Gtk.Entry()
+        self.settings_private_entry.set_placeholder_text("Leave blank for full screen, or enter an app name")
+        self.settings_private_entry.get_style_context().add_class("ask-entry")
+        box.pack_start(self.settings_private_entry, False, False, 0)
 
         # API Key (masked, keyring only)
         k_lbl = Gtk.Label(label="API key (stored in desktop keyring, never on disk)")
@@ -552,6 +664,10 @@ class FreefallWindow(Gtk.Window):
         box.pack_start(self.settings_note, False, False, 0)
 
         btn_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        btn_row.set_margin_top(8)
+        btn_row.set_margin_bottom(12)
+        btn_row.set_margin_start(16)
+        btn_row.set_margin_end(16)
         back_btn = Gtk.Button(label="Back")
         back_btn.get_style_context().add_class("ghost-btn")
         back_btn.connect("clicked", lambda _b: self._open_ask())
@@ -563,9 +679,9 @@ class FreefallWindow(Gtk.Window):
         self.save_settings_btn.connect("clicked", self._on_save_settings)
         set_pointer_cursor(self.save_settings_btn)
         btn_row.pack_end(self.save_settings_btn, False, False, 0)
-        box.pack_end(btn_row, False, False, 0)
+        outer.pack_end(btn_row, False, False, 0)
 
-        return box
+        return outer
 
     def _build_onboarding_page(self) -> Gtk.Widget:
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14)
@@ -699,8 +815,11 @@ class FreefallWindow(Gtk.Window):
 
     def _on_save_settings(self, _btn: Gtk.Button) -> None:
         provider = self.settings_provider_entry.get_text().strip()
+        stt_idx = self.stt_combo.get_active()
+        stt = self._stt_presets[stt_idx][1] if 0 <= stt_idx < len(self._stt_presets) else "parakeet:v3"
         private_app = self.settings_private_entry.get_text().strip()
         allow_drive = self.drive_switch.get_active()
+        speak_replies = self.speak_switch.get_active()
         api_key = self.api_key_entry.get_text()
         self.api_key_entry.set_text("")
         self.settings_note.set_text("Saving settings and restarting brain...")
@@ -708,8 +827,10 @@ class FreefallWindow(Gtk.Window):
             {
                 "type": "save_settings",
                 "provider": provider,
+                "stt": stt,
                 "private_app": private_app,
                 "allow_drive": allow_drive,
+                "speak_replies": speak_replies,
                 "api_key": api_key,
             }
         )
@@ -726,7 +847,9 @@ class FreefallWindow(Gtk.Window):
                 f"Active model: {provider}\n"
                 "Freefall shares your screen only while a task is running. Password fields are blacked out before leaving your computer. Press Esc twice anytime to stop."
             )
+            self.onb_disclosure_box.set_no_show_all(False)
             self.onb_disclosure_box.show_all()
+            self.onb_disclosure_box.set_no_show_all(True)
             self.onb_back_btn.show()
             self.onb_next_btn.set_label("I Understand & Continue")
             self.onb_next_btn.get_style_context().remove_class("primary-btn")
@@ -760,7 +883,9 @@ class FreefallWindow(Gtk.Window):
         self._confirm_arm_at = now + 0.25
         self.confirm_summary.set_text(summary)
         self.confirm_allow_btn.set_sensitive(False)
+        self.confirm_box.set_no_show_all(False)
         self.confirm_box.show_all()
+        self.confirm_box.set_no_show_all(True)
         self.present()
         if self._confirm_timer_id is not None:
             GLib.source_remove(self._confirm_timer_id)
@@ -802,7 +927,9 @@ class FreefallWindow(Gtk.Window):
         ctx.remove_class("error-banner")
         ctx.add_class("error-banner" if is_error else "notice-banner")
         self.banner_label.set_text(text)
+        self.banner_box.set_no_show_all(False)
         self.banner_box.show_all()
+        self.banner_box.set_no_show_all(True)
         self.banner_fix_btn.set_visible(show_fix)
 
     def apply_message(self, msg: dict) -> bool:
@@ -828,12 +955,16 @@ class FreefallWindow(Gtk.Window):
         try:
             self._tray_registered = bool(msg.get("tray_registered", False))
             self._active = bool(msg.get("active", False))
+            self._listening = bool(msg.get("listening", False))
             self._drive_consent = bool(msg.get("drive_consent", False))
             self._current_mode = msg.get("mode", "dry-run")
             provider = msg.get("provider", "fake:demo")
+            stt = msg.get("stt", "parakeet:v3")
+            speak_replies = bool(msg.get("speak_replies", False))
+            ptt_shortcut = msg.get("ptt_shortcut", "Ctrl+Space")
             private_app = msg.get("private_app") or ""
 
-            # Populate model presets once / when updated
+            # Populate model & STT presets once / when updated
             presets = msg.get("presets")
             if isinstance(presets, list) and presets:
                 new_presets = [(str(p[0]), str(p[1])) for p in presets]
@@ -843,15 +974,54 @@ class FreefallWindow(Gtk.Window):
             elif self.onb_combo.get_active() == -1:
                 self._rebuild_combos(provider)
 
+            stt_presets = msg.get("stt_presets")
+            if isinstance(stt_presets, list) and stt_presets:
+                new_stt = [(str(p[0]), str(p[1])) for p in stt_presets]
+                if new_stt != self._stt_presets or self.stt_combo.get_active() == -1:
+                    self._stt_presets = new_stt
+                    self._rebuild_stt_combo(stt)
+            elif self.stt_combo.get_active() == -1:
+                self._rebuild_stt_combo(stt)
+
+            # Mic button state + talk hint
+            mctx = self.mic_btn.get_style_context()
+            if self._listening:
+                self.mic_btn.set_label("Stop Mic")
+                mctx.remove_class("mic-btn")
+                mctx.add_class("mic-btn-listening")
+            else:
+                self.mic_btn.set_label("Talk")
+                mctx.remove_class("mic-btn-listening")
+                mctx.add_class("mic-btn")
+            self.mic_btn.set_sensitive(not self._active or self._listening)
+            stt_note = "Voice off (enable in Settings)" if stt == "off" else f"STT: {stt}"
+            self.talk_hint.set_text(f"Hold {ptt_shortcut} from any app or click Talk  ·  {stt_note}")
+
+            # Mode description note
+            mode_notes = {
+                "dry-run": "Dry-run plans steps without clicking or typing.",
+                "background": "Background acts inside Target app via accessibility without moving your mouse.",
+                "guide": "Guide draws on-screen annotations and answers; never clicks or types.",
+                "drive": "Drive controls your real mouse and keyboard (XTest/Portal). Move mouse or press Esc twice to stop.",
+            }
+            self.mode_note.set_text(mode_notes.get(self._current_mode, ""))
+
             # Status badge
             status_label = msg.get("status_label", "Idle")
             badge = msg.get("badge", "Idle")
-            pill_text = f"{status_label} · {badge}" if self._active else f"Ready · {badge}"
+            if self._listening:
+                pill_text = "Listening · Mic active"
+            elif self._active:
+                pill_text = f"{status_label} · {badge}"
+            else:
+                pill_text = f"Ready · {badge}"
             self.status_pill.set_text(pill_text)
             pctx = self.status_pill.get_style_context()
             for cls in ("status-pill-active", "status-pill-warn", "status-pill-error"):
                 pctx.remove_class(cls)
-            if self._active:
+            if self._listening:
+                pctx.add_class("status-pill-warn")
+            elif self._active:
                 pctx.add_class("status-pill-active")
             elif status_label == "Error":
                 pctx.add_class("status-pill-error")
@@ -878,7 +1048,9 @@ class FreefallWindow(Gtk.Window):
 
             # Private app field visibility
             if self._current_mode == "background" or bool(private_app):
+                self.private_row.set_no_show_all(False)
                 self.private_row.show_all()
+                self.private_row.set_no_show_all(True)
             else:
                 self.private_row.hide()
             if self.private_entry.get_text() != private_app and not self.private_entry.has_focus():
@@ -890,12 +1062,16 @@ class FreefallWindow(Gtk.Window):
             if not self.settings_private_entry.has_focus():
                 self.settings_private_entry.set_text(private_app)
             self.drive_switch.set_active(self._drive_consent)
+            self.speak_switch.set_active(speak_replies)
 
             # View switch
             want_view = msg.get("view", "ask")
             if want_view == "onboarding":
                 self.stack.set_visible_child_name("onboarding")
                 self.settings_btn.hide()
+            elif want_view == "settings":
+                self.settings_btn.show()
+                self._open_settings()
             else:
                 self.settings_btn.show()
                 if self.stack.get_visible_child_name() == "onboarding":
@@ -921,12 +1097,12 @@ class FreefallWindow(Gtk.Window):
                 self.activity_view.scroll_to_iter(end_iter, 0.0, False, 0.0, 1.0)
             else:
                 buf.set_text(
-                    "Ready. Type a request above and press Enter.\n"
+                    "Ready. Type a request, click Talk, or hold Ctrl+Space from any app.\n"
                     "• Dry-run plans without clicking or typing.\n"
-                    "• Guide draws annotations without acting."
+                    "• Drive controls your real mouse & keyboard (enable in Settings)."
                 )
 
-            self.model_footer.set_text(provider)
+            self.model_footer.set_text(f"{provider}  ·  stt:{stt}")
         finally:
             self._updating = False
         return False
@@ -940,6 +1116,15 @@ class FreefallWindow(Gtk.Window):
                 if spec == active_provider:
                     active_idx = i
             combo.set_active(active_idx)
+
+    def _rebuild_stt_combo(self, active_stt: str) -> None:
+        self.stt_combo.remove_all()
+        active_idx = 0
+        for i, (label, spec) in enumerate(self._stt_presets):
+            self.stt_combo.append_text(f"{label}  ({spec})")
+            if spec == active_stt:
+                active_idx = i
+        self.stt_combo.set_active(active_idx)
 
 
 def main() -> None:
