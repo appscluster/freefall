@@ -23,6 +23,7 @@ pub struct BrainLaunchSpec {
     pub provider: Option<String>,
     pub decider: Option<String>,
     pub stt: Option<String>,
+    pub stt_language: Option<String>,
     pub port: Option<u16>,
     /// Secret env vars (e.g. `ANTHROPIC_API_KEY`) passed directly to the child
     /// brain process without ever being written to disk.
@@ -85,6 +86,15 @@ pub fn build_serve_args(addr: SocketAddr, spec: &BrainLaunchSpec) -> Vec<String>
     if let Some(s) = spec.stt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         args.push("--stt".into());
         args.push(s.into());
+    }
+    if let Some(lang) = spec
+        .stt_language
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && *l != "auto")
+    {
+        args.push("--stt-language".into());
+        args.push(lang.into());
     }
     args
 }

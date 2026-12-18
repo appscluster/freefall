@@ -452,13 +452,18 @@ impl LocalSpeaker {
     }
 
     pub(crate) fn speak(&mut self, text: &str) {
+        self.speak_with_rate(text, 50);
+    }
+
+    pub(crate) fn speak_with_rate(&mut self, text: &str, rate: u8) {
         self.stop();
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
         }
+        let spd_rate = ((rate.min(100) as i32) - 50).to_string();
         if let Ok(child) = std::process::Command::new("spd-say")
-            .args(["-w", trimmed])
+            .args(["-w", "-r", &spd_rate, trimmed])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -561,7 +566,7 @@ fn run_x11_fallback_loop(ctx: InteractiveContext) -> Result<(), String> {
 
         while let Ok(action) = tray_rx.try_recv() {
             match action {
-                TrayAction::TogglePopover => {
+                TrayAction::TogglePopover | TrayAction::OpenMenu => {
                     model.visible = !popover.is_visible();
                     popover.set_visible(model.visible);
                     dirty = true;

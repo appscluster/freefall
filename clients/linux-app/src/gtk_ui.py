@@ -3342,6 +3342,21 @@ def main() -> None:
     ):
         overlay = FreefallOverlay()
 
+    def open_tray_menu() -> None:
+        menu = Gtk.Menu()
+        for label, cb in (
+            ("Open Freefall", lambda _m: (win.show_all(), win.present(), win.ask_entry.grab_focus())),
+            ("History", lambda _m: open_history_win()),
+            ("Settings…", lambda _m: open_settings_win()),
+            ("Stop Active Task", lambda _m: send_event({"type": "stop"})),
+            ("Quit Freefall", lambda _m: (send_event({"type": "quit"}), Gtk.main_quit())),
+        ):
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", cb)
+            menu.append(mi)
+        menu.show_all()
+        menu.popup_at_pointer(None)
+
     def dispatch(msg: dict) -> bool:
         kind = str(msg.get("type", ""))
         if kind.startswith("overlay_"):
@@ -3354,6 +3369,8 @@ def main() -> None:
                 open_settings_win()
             elif w == "history":
                 open_history_win()
+            elif w == "menu":
+                open_tray_menu()
             else:
                 win.show_all()
                 win.present()

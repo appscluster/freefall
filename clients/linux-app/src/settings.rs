@@ -168,6 +168,7 @@ impl AppSettings {
             provider: Some(self.provider.clone()),
             decider: Some(self.decider.clone()),
             stt: Some(self.stt.clone()),
+            stt_language: Some(self.voice_language.clone()),
             port,
             secret_env,
         }

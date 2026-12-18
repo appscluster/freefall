@@ -301,6 +301,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
         while let Ok(action) = tray_rx.try_recv() {
             match action {
                 TrayAction::TogglePopover => gtk.send_toggle_visible(),
+                TrayAction::OpenMenu => gtk.send_open_window("menu"),
                 TrayAction::StopTask => {
                     speaker.stop();
                     if let Some(mut cap) = mic.take() {
@@ -405,7 +406,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 }
                 SessionEvent::Said { text } => {
                     if settings.speak_replies {
-                        speaker.speak(&text);
+                        speaker.speak_with_rate(&text, settings.voice_rate);
                     }
                     answer = Some(text.clone());
                     answer_is_problem = false;
@@ -587,7 +588,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     }
                 }
                 GtkEvent::TestSpeak => {
-                    speaker.speak("Freefall voice output is ready on Linux.");
+                    speaker.speak_with_rate("Freefall voice output is ready on Linux.", settings.voice_rate);
                     feedback = Some("Playing test reply (Esc stops).".into());
                     feedback_is_error = false;
                 }

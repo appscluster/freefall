@@ -14,6 +14,8 @@ pub enum TrayAction {
     TogglePopover,
     /// Middle-click / SecondaryActivate: stop any active task immediately.
     StopTask,
+    /// Right-click / ContextMenu: open the native tray context menu.
+    OpenMenu,
 }
 
 /// ARGB32 icon pixel size for `IconPixmap` (network byte order per SNI spec).
@@ -169,7 +171,7 @@ mod linux_dbus {
         }
 
         fn context_menu(&self, _x: i32, _y: i32) {
-            let _ = self.actions.send(TrayAction::TogglePopover);
+            let _ = self.actions.send(TrayAction::OpenMenu);
         }
 
         fn scroll(&self, _delta: i32, _orientation: &str) {}
