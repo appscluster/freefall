@@ -3105,7 +3105,7 @@ class SettingsWindow(Gtk.Window):
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
         row.pack_start(DropMark(36), False, False, 0)
         col = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=3)
-        t1 = Gtk.Label(label="Freefall 0.3.0")
+        t1 = Gtk.Label(label="Freefall 0.3.0 — Linux Edition")
         t1.set_xalign(0.0)
         t1.get_style_context().add_class("ff-title")
         t2 = Gtk.Label(label="Open source, model-agnostic voice & screen agent for Linux.")
@@ -3116,6 +3116,65 @@ class SettingsWindow(Gtk.Window):
         col.pack_start(t2, False, False, 0)
         row.pack_start(col, True, True, 0)
         sec.pack_start(row, False, False, 0)
+
+        # Author & Linux Edition credits
+        auth_sec = self._section(box, "Author & Linux Edition")
+        ahdr = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        aname = Gtk.Label(label="Dr. Abdul Hamid")
+        aname.set_xalign(0.0)
+        aname.get_style_context().add_class("ff-title")
+        ahdr.pack_start(aname, False, False, 0)
+        abadge = Gtk.Label(label="Linux Lead & Author")
+        abadge.get_style_context().add_class("ff-badge-ready")
+        abadge.set_valign(Gtk.Align.CENTER)
+        ahdr.pack_start(abadge, False, False, 0)
+        auth_sec.pack_start(ahdr, False, False, 0)
+
+        abio = Gtk.Label(
+            label=(
+                "Creator and maintainer of the Freefall Linux Edition — taking Freefall from a "
+                "command-line preview to a full native Linux voice, dual-screen, and multi-agent platform."
+            )
+        )
+        abio.set_xalign(0.0)
+        abio.set_line_wrap(True)
+        abio.get_style_context().add_class("ff-body")
+        auth_sec.pack_start(abio, False, False, 0)
+
+        highlights = (
+            "• Native GTK3 desktop UI, transparent Cairo Drop Buddy & Guide overlay, and dual-monitor capture",
+            "• Hands-free local Live voice (on-device Whisper/Parakeet + VAD) and offline Kokoro neural TTS",
+            "• Universal agent control via MCP, HTTP REST/OpenAPI & CLI (Cursor, Antigravity, Hermes, Grok)",
+            "• Caller audit trail (Who's using), hands-off auto-resume, and browser tab-close safety",
+        )
+        hl_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        hl_box.set_margin_top(2)
+        for item in highlights:
+            hl = Gtk.Label(label=item)
+            hl.set_xalign(0.0)
+            hl.set_line_wrap(True)
+            hl.get_style_context().add_class("ff-caption")
+            hl_box.pack_start(hl, False, False, 0)
+        auth_sec.pack_start(hl_box, False, False, 0)
+
+        links_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        links_row.set_margin_top(4)
+        gh_btn = Gtk.Button(label="GitHub: appscluster/freefall")
+        gh_btn.get_style_context().add_class("ff-secondary-btn")
+        gh_btn.connect("clicked", lambda _b: self._open_url("https://github.com/appscluster/freefall"))
+        set_pointer_cursor(gh_btn)
+        links_row.pack_start(gh_btn, False, False, 0)
+
+        li_btn = Gtk.Button(label="LinkedIn: /in/ahceo")
+        li_btn.get_style_context().add_class("ff-secondary-btn")
+        li_btn.connect("clicked", lambda _b: self._open_url("https://www.linkedin.com/in/ahceo"))
+        set_pointer_cursor(li_btn)
+        links_row.pack_start(li_btn, False, False, 0)
+
+        self.author_note = Gtk.Label(label="")
+        self.author_note.get_style_context().add_class("ff-caption")
+        links_row.pack_start(self.author_note, False, False, 0)
+        auth_sec.pack_start(links_row, False, False, 0)
 
         diag_sec = self._section(box, "Diagnostics")
         d_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
@@ -3129,6 +3188,16 @@ class SettingsWindow(Gtk.Window):
         d_row.pack_start(self.diag_note, False, False, 0)
         diag_sec.pack_start(d_row, False, False, 0)
         return sc
+
+    def _open_url(self, url: str) -> None:
+        try:
+            Gtk.show_uri_on_window(self, url, Gtk.get_current_event_time() or Gdk.CURRENT_TIME)
+            self.author_note.set_text("Opened in browser")
+        except Exception:
+            cb = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
+            cb.set_text(url, -1)
+            cb.store()
+            self.author_note.set_text("Link copied")
 
     def _on_model_combo(self, combo: Gtk.ComboBoxText) -> None:
         if self._updating:
@@ -3162,7 +3231,7 @@ class SettingsWindow(Gtk.Window):
     def _on_copy_diag(self, _b: Gtk.Button) -> None:
         st = self._state
         report = (
-            f"Freefall Linux 0.3.0\n"
+            f"Freefall Linux 0.3.0 (Linux Edition by Dr. Abdul Hamid — https://github.com/appscluster/freefall)\n"
             f"Connection: {st.get('conn_status')}\n"
             f"Provider: {st.get('provider')}\n"
             f"STT: {st.get('stt')}\n"
