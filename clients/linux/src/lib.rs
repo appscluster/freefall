@@ -277,6 +277,19 @@ pub fn main() -> i32 {
     runner::exit_code(result)
 }
 
+/// Best-effort list of capture displays `(id, label)` for desktop UIs.
+/// `id = 0` represents all screens combined on multi-monitor X11 setups.
+pub fn list_displays() -> Vec<(u32, String)> {
+    #[cfg(target_os = "linux")]
+    {
+        linux::list_displays()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        vec![(1, "Display 1".into())]
+    }
+}
+
 /// The Linux backends for this session.
 pub fn real_backends(mode: Mode, private: Option<&str>) -> Result<Real, String> {
     #[cfg(target_os = "linux")]
@@ -411,6 +424,20 @@ mod linux {
                 })
             }
         }
+    }
+
+    /// Best-effort list of capture displays `(id, label)` for desktop UIs.
+    /// `id = 0` represents all screens combined on multi-monitor X11 setups.
+    pub fn list_displays() -> Vec<(u32, String)> {
+        if matches!(display::detect(&|k| std::env::var(k).ok()), DisplayServer::X11)
+            && let Ok(x) = x11::X11::connect()
+        {
+            let choices = x.monitor_choices();
+            if !choices.is_empty() {
+                return choices;
+            }
+        }
+        vec![(1, "Display 1".into())]
     }
 
     fn ax_backend(atspi: Option<atspi_dbus::DbusSource>) -> Box<dyn Accessibility> {

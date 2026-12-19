@@ -175,6 +175,42 @@ impl X11 {
             .collect()
     }
 
+    /// Bounding union of all active monitors (the full virtual desktop).
+    pub fn combined_bounds(&self) -> [f64; 4] {
+        let monitors = self.monitors();
+        union_bounds(&monitors).unwrap_or_else(|| {
+            let s = &self.conn.setup().roots[self.screen];
+            [0.0, 0.0, s.width_in_pixels as f64, s.height_in_pixels as f64]
+        })
+    }
+
+    /// Display choices `(id, label)` for desktop UI pickers.
+    /// `id = 0` represents all displays combined when >= 2 monitors are active.
+    pub fn monitor_choices(&self) -> Vec<(u32, String)> {
+        let monitors = self.monitors();
+        let mut out = Vec::new();
+        if monitors.len() >= 2 {
+            let cb = self.combined_bounds();
+            out.push((
+                0,
+                format!("All displays ({}×{})", cb[2].round() as u32, cb[3].round() as u32),
+            ));
+        }
+        for (i, m) in monitors.iter().enumerate() {
+            let id = i as u32 + 1;
+            let suffix = if i == 0 && monitors.len() >= 2 {
+                " primary"
+            } else {
+                ""
+            };
+            out.push((
+                id,
+                format!("Display {id} ({}×{}{suffix})", m[2].round() as u32, m[3].round() as u32),
+            ));
+        }
+        out
+    }
+
     /// Monitors from RandR, primary first; the whole screen without RandR.
     pub fn monitors(&self) -> Vec<[f64; 4]> {
         let mut out: Vec<(bool, [f64; 4])> = self
@@ -554,8 +590,8 @@ impl Drop for X11Capture {
 
 impl Capture for X11Capture {
     fn displays(&self) -> Vec<DisplayInfo> {
-        self.x
-            .monitors()
+        let monitors = self.x.monitors();
+        let mut out: Vec<DisplayInfo> = monitors
             .iter()
             .enumerate()
             .map(|(i, m)| DisplayInfo {
@@ -565,10 +601,24 @@ impl Capture for X11Capture {
                 scale: 1.0,
                 origin: [m[0], m[1]],
             })
-            .collect()
+            .collect();
+        if monitors.len() >= 2 {
+            let cb = self.x.combined_bounds();
+            out.push(DisplayInfo {
+                id: 0,
+                width_pt: cb[2],
+                height_pt: cb[3],
+                scale: 1.0,
+                origin: [cb[0], cb[1]],
+            });
+        }
+        out
     }
 
     fn display_bounds(&self, display: u32) -> Option<[f64; 4]> {
+        if display == 0 {
+            return Some(self.x.combined_bounds());
+        }
         self.x.monitors().get(display.checked_sub(1)? as usize).copied()
     }
 
@@ -922,4 +972,37 @@ pub fn start_monitor_with_shortcut(tx: Sender<monitor::Signal>, ptt_shortcut: &s
         })
         .map_err(|err| format!("monitor thread: {err}"))?;
     Ok(())
+}
+
+/// Bounding rectangle covering all `[x, y, w, h]` monitors.
+pub fn union_bounds(monitors: &[[f64; 4]]) -> Option<[f64; 4]> {
+    let mut iter = monitors.iter().filter(|m| m[2] > 0.0 && m[3] > 0.0);
+    let first = *iter.next()?;
+    let mut min_x = first[0];
+    let mut min_y = first[1];
+    let mut max_x = first[0] + first[2];
+    let mut max_y = first[1] + first[3];
+    for m in iter {
+        min_x = min_x.min(m[0]);
+        min_y = min_y.min(m[1]);
+        max_x = max_x.max(m[0] + m[2]);
+        max_y = max_y.max(m[1] + m[3]);
+    }
+    Some([min_x, min_y, max_x - min_x, max_y - min_y])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::union_bounds;
+
+    #[test]
+    fn union_bounds_combines_dual_monitors() {
+        let dual = [[0.0, 0.0, 1920.0, 1080.0], [1920.0, 0.0, 1920.0, 1080.0]];
+        assert_eq!(union_bounds(&dual), Some([0.0, 0.0, 3840.0, 1080.0]));
+
+        let left_secondary = [[-1920.0, 0.0, 1920.0, 1080.0], [0.0, 0.0, 1920.0, 1080.0]];
+        assert_eq!(union_bounds(&left_secondary), Some([-1920.0, 0.0, 3840.0, 1080.0]));
+
+        assert_eq!(union_bounds(&[]), None);
+    }
 }

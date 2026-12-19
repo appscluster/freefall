@@ -56,10 +56,12 @@ fn build_spoken_report(task: Option<&TaskRecord>, landed: bool, interrupted: boo
     if landed { "Done.".into() } else { "Stopped.".into() }
 }
 
-fn build_sending_text(provider: &str, private_app: Option<&str>) -> String {
+fn build_sending_text(provider: &str, private_app: Option<&str>, capture_display: u32, multi_display: bool) -> String {
     let target = provider_display_name(Some(provider));
     match private_app {
         Some(app) => format!("Private ({app}) → {target}"),
+        None if multi_display && capture_display == 0 => format!("All displays → {target}"),
+        None if multi_display => format!("Display {capture_display} → {target}"),
         None => format!("Screen → {target}"),
     }
 }
@@ -226,6 +228,7 @@ fn make_session_params(
         confirm_risky: settings.confirm_risky,
         assistive_pointer: settings.pointer_tolerance.eq_ignore_ascii_case("assistive"),
         private_app: ctrl.private_app.clone(),
+        capture_display: settings.capture_display,
         fake,
         can_capture: fake || settings.can_capture_real_screen(cli_yes),
         speak: settings.speak_replies,
@@ -292,6 +295,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut speech_status: Vec<(String, String)> = tools::fetch_speech_model_status();
     let mut speech_job: Option<std::sync::mpsc::Receiver<SpeechJobResult>> = None;
     let mut running_apps: Vec<String> = tools::list_running_apps();
+    let display_choices: Vec<(u32, String)> = freefall_linux::list_displays();
     let mut app_notes_json: Option<String> = tools::run_app_notes("list", "", "");
     let mut audit_json: Option<String> = tools::read_audit_json();
 
@@ -319,9 +323,16 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                    feedback_is_error: bool,
                    speech_status: &[(String, String)],
                    running_apps: &[String],
+                   display_choices: &[(u32, String)],
                    app_notes_json: Option<&str>,
                    audit_json: Option<&str>| {
-        let sending_text = build_sending_text(&settings.provider, ctrl.private_app.as_deref());
+        let multi_display = display_choices.iter().any(|(id, _)| *id == 0);
+        let sending_text = build_sending_text(
+            &settings.provider,
+            ctrl.private_app.as_deref(),
+            settings.capture_display,
+            multi_display,
+        );
         gtk.send_state(&UiSnapshot {
             view,
             conn_status,
@@ -343,6 +354,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             feedback_is_error,
             speech_status,
             running_apps,
+            display_choices,
             app_notes_json,
             audit_json,
         });
@@ -369,6 +381,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
         feedback_is_error,
         &speech_status,
         &running_apps,
+        &display_choices,
         app_notes_json.as_deref(),
         audit_json.as_deref(),
     );
@@ -1181,6 +1194,29 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     feedback = Some(format!("Reply voice changed to {}.", settings.voice_name));
                     feedback_is_error = false;
                 }
+                GtkEvent::SetDisplay { display } => {
+                    settings.capture_display = display;
+                    if let Some(path) = &settings_path {
+                        let _ = settings.save(path);
+                    }
+                    let label = display_choices
+                        .iter()
+                        .find(|(id, _)| *id == display)
+                        .map(|(_, l)| l.as_str())
+                        .unwrap_or("selected display");
+                    feedback = Some(format!("Capture screen set to {label}."));
+                    feedback_is_error = false;
+                    let params = make_session_params(
+                        &brain_url,
+                        &owner_token,
+                        &ctrl,
+                        args.fake,
+                        args.yes,
+                        &settings,
+                        &memory,
+                    );
+                    session.send(SessionCommand::Reconnect(params));
+                }
                 GtkEvent::Stop => {
                     speaker.stop();
                     let was_listening = if let Some(mut cap) = mic.take() {
@@ -1572,6 +1608,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 feedback_is_error,
                 &speech_status,
                 &running_apps,
+                &display_choices,
                 app_notes_json.as_deref(),
                 audit_json.as_deref(),
             );

@@ -2605,6 +2605,7 @@ class SettingsWindow(Gtk.Window):
         self._presets: list[tuple[str, str]] = []
         self._stt_presets: list[tuple[str, str]] = []
         self._voice_presets: list[tuple[str, str]] = []
+        self._display_choices: list[tuple[int, str]] = []
         self._state: dict = {}
         self._nav_buttons: dict[str, Gtk.Button] = {}
         self._active_pane = "general"
@@ -2777,6 +2778,17 @@ class SettingsWindow(Gtk.Window):
         gv_hint.set_line_wrap(True)
         gv_hint.get_style_context().add_class("ff-caption")
         vs.pack_start(gv_hint, False, False, 0)
+        ds = self._section(box, "Capture screen")
+        self.display_combo = Gtk.ComboBoxText()
+        self.display_combo.connect("changed", self._on_display_combo_changed)
+        ds.pack_start(self.display_combo, False, False, 0)
+        ds_hint = Gtk.Label(
+            label="Pick All displays to see and control apps across dual monitors, or focus on one monitor for higher resolution."
+        )
+        ds_hint.set_xalign(0.0)
+        ds_hint.set_line_wrap(True)
+        ds_hint.get_style_context().add_class("ff-caption")
+        ds.pack_start(ds_hint, False, False, 0)
         br = self._section(box, "Brain connection")
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.gen_dot = DotIndicator(8, 0x38C98B)
@@ -3191,6 +3203,16 @@ class SettingsWindow(Gtk.Window):
             }
         )
 
+    def _on_display_combo_changed(self, combo: Gtk.ComboBoxText) -> None:
+        if self._updating:
+            return
+        idx = combo.get_active()
+        if not (0 <= idx < len(self._display_choices)):
+            return
+        did, lbl = self._display_choices[idx]
+        self.status_note.set_text(f"Capture screen set to {lbl}")
+        send_event({"type": "set_display", "display": did})
+
     def _on_test_speak(self, _b: Gtk.Button) -> None:
         send_event(
             {
@@ -3319,6 +3341,24 @@ class SettingsWindow(Gtk.Window):
                     if vid == voice_name:
                         self.voice_combo.set_active(i)
                         self.gen_voice_combo.set_active(i)
+                        break
+
+            cap_disp = int(msg.get("capture_display", 0))
+            raw_displays = msg.get("display_choices") or []
+            new_d = [(int(d[0]), str(d[1])) for d in raw_displays]
+            if new_d and (new_d != self._display_choices or self.display_combo.get_active() == -1):
+                self._display_choices = new_d
+                self.display_combo.remove_all()
+                di = 0
+                for i, (did, lbl) in enumerate(self._display_choices):
+                    self.display_combo.append_text(lbl)
+                    if did == cap_disp:
+                        di = i
+                self.display_combo.set_active(di)
+            else:
+                for i, (did, _lbl) in enumerate(self._display_choices):
+                    if did == cap_disp:
+                        self.display_combo.set_active(i)
                         break
 
             tol = msg.get("pointer_tolerance", "standard")

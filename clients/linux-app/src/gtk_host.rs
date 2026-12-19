@@ -47,6 +47,9 @@ pub enum GtkEvent {
         #[serde(default)]
         rate: Option<u8>,
     },
+    SetDisplay {
+        display: u32,
+    },
     Stop,
     RetryConnect,
     SetMode {
@@ -145,6 +148,7 @@ pub struct UiSnapshot<'a> {
     pub feedback_is_error: bool,
     pub speech_status: &'a [(String, String)],
     pub running_apps: &'a [String],
+    pub display_choices: &'a [(u32, String)],
     pub app_notes_json: Option<&'a str>,
     pub audit_json: Option<&'a str>,
 }
@@ -181,6 +185,8 @@ struct StatePayload<'a> {
     voice_name: &'a str,
     voice_rate: u8,
     pointer_tolerance: &'a str,
+    capture_display: u32,
+    display_choices: &'a [(u32, String)],
     openai_compatible_base_url: Option<&'a str>,
     tray_registered: bool,
     answer: Option<&'a str>,
@@ -341,6 +347,8 @@ impl GtkHost {
             voice_name: &snap.settings.voice_name,
             voice_rate: snap.settings.voice_rate,
             pointer_tolerance: &snap.settings.pointer_tolerance,
+            capture_display: snap.settings.capture_display,
+            display_choices: snap.display_choices,
             openai_compatible_base_url: snap.settings.openai_compatible_base_url.as_deref(),
             tray_registered: snap.tray_registered,
             answer: snap.answer,

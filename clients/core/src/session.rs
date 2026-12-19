@@ -345,9 +345,9 @@ impl<T: Transport> Client<T> {
         }
         // The brain uses the first display until the frame metadata arrives.
         let mut displays = self.b.capture.displays();
+        let active_display = self.cfg.scope.display();
         if matches!(self.cfg.platform.as_deref(), Some("windows" | "linux"))
-            && let CaptureScope::Private { display, .. } = self.cfg.scope
-            && let Some(index) = displays.iter().position(|d| d.id == display)
+            && let Some(index) = displays.iter().position(|d| d.id == active_display)
         {
             displays[..=index].rotate_right(1);
         }

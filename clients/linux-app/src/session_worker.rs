@@ -52,6 +52,7 @@ pub struct SessionParams {
     pub confirm_risky: bool,
     pub assistive_pointer: bool,
     pub private_app: Option<String>,
+    pub capture_display: u32,
     pub fake: bool,
     /// True once first-run privacy disclosure has been accepted (or `--fake`/`--yes`),
     /// allowing live frame streaming for both local prompts and external MCP/REST tools.
@@ -301,6 +302,14 @@ fn connect_session(
     if params.drive_consent {
         cfg.supported_modes.push(Mode::Drive);
     }
+    let active_display = if backends.capture.display_bounds(params.capture_display).is_some() {
+        params.capture_display
+    } else {
+        1
+    };
+    cfg.scope = CaptureScope::FullScreen {
+        display: active_display,
+    };
     if let Some(name) = &params.private_app {
         let binding = match target {
             Some(b) => b,
@@ -312,7 +321,7 @@ fn connect_session(
             }
         };
         cfg.scope = CaptureScope::Private {
-            display: 1,
+            display: active_display,
             binding,
             name: name.clone(),
         };

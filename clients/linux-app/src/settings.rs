@@ -105,6 +105,10 @@ pub struct AppSettings {
     pub voice_rate: u8,
     #[serde(default = "default_pointer_tolerance")]
     pub pointer_tolerance: String,
+    /// Capture display id (`0` = all displays combined on multi-monitor X11,
+    /// `1` = primary display, `2` = second display, etc.).
+    #[serde(default)]
+    pub capture_display: u32,
     #[serde(default)]
     pub openai_compatible_base_url: Option<String>,
 }
@@ -132,6 +136,7 @@ impl Default for AppSettings {
             voice_name: "bm_george".into(),
             voice_rate: 50,
             pointer_tolerance: "standard".into(),
+            capture_display: 0,
             openai_compatible_base_url: None,
         }
     }
