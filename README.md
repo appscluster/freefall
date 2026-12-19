@@ -156,7 +156,7 @@ flowchart LR
 </p>
 
 - **Native macOS app.** A menu-bar app with push to talk (hold the talk shortcut, ⌃Space by default), an on-screen companion that shows where it is about to act, and four input modes: Dry-run, Background (works inside another app while your pointer stays put), Drive, and Guide (explains, points and draws, never acts). See [The macOS app](#the-macos-app).
-- **Native Linux desktop app.** A GTK3 + Cairo desktop app (`freefall-linux-app`) for Ubuntu 24.04+ (X11 and Wayland) with a StatusNotifierItem tray menu, frameless Canopy popover, transparent click-through companion and Guide annotation overlay, on-device `whisper:small` voice with global `Ctrl+Space` push-to-talk, 7-pane Settings (including OmniRoute / OpenAI-compatible gateways and Freedesktop Secret Service keyring), and split-pane Task History. See [The Linux desktop app](#the-linux-desktop-app).
+- **Native Linux desktop app.** A GTK3 + Cairo desktop app (`freefall-linux-app`) for Ubuntu 24.04+ (X11 and Wayland) led by [Dr. Abdul Hamid](https://www.linkedin.com/in/ahceo): StatusNotifierItem tray menu, frameless Canopy popover, transparent click-through companion and Guide annotation overlay, dual-monitor X11 capture, hands-free local Live voice (`whisper:small` + VAD + echo guard), offline Kokoro neural TTS with selectable voices, 7-pane Settings (OmniRoute / OpenAI-compatible gateways and Secret Service keyring), split-pane Task History with `Who's using` caller audit, and full MCP/REST/CLI agent control. See [The Linux desktop app](#the-linux-desktop-app).
 - **Spoken replies, off by default.** Answers are written on screen. Turn on Speak replies (Settings > Voice) and every reply is spoken as it arrives, on your Mac with no key and no network. An OpenAI voice is optional. The talk shortcut (⌃Space by default) or Esc stops it at once.
 - **Any model.** One `vendor:model` string picks the planner: OpenAI, Anthropic, Gemini, OpenRouter, Ollama, LM Studio, vLLM or any OpenAI-compatible server. Or your ChatGPT plan, with no API key, through the Codex CLI you already signed in with. No vendor SDKs; every adapter is a thin HTTP client.
 - **The best model by default.** On first launch Freefall picks the best working model from the public benchmark ([BENCHMARKS.md](BENCHMARKS.md)), one that passed every safety check, and keeps that pick. A model you choose always wins.
@@ -353,7 +353,9 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 
 ## The Linux desktop app
 
-`freefall-linux-app` brings the Freefall desktop experience to Ubuntu 24.04+ on X11 and Wayland: a Rust runtime that manages the local brain, persistent WebSocket session, audio capture, AT-SPI inspection, input execution, and Secret Service keyring, paired with a native GTK3 + Cairo interface styled to match the macOS app.
+> **Linux Edition Lead & Author:** [Dr. Abdul Hamid](https://www.linkedin.com/in/ahceo) — [appscluster/freefall](https://github.com/appscluster/freefall)
+
+`freefall-linux-app` brings the full Freefall desktop experience to Ubuntu 24.04+ on X11 and Wayland: a Rust runtime that manages the local brain, persistent WebSocket session, multi-monitor screen capture, audio capture, AT-SPI inspection, input execution, and Secret Service keyring, paired with a native dark Canopy GTK3 + Cairo interface.
 
 <p align="center">
   <img src="assets/freefall-linux-popover-dark.png" width="364" alt="Freefall Linux desktop popover: frameless dark Canopy card showing Screen to OmniRoute status, Ask input with microphone button and ^Space keycap, Live toggle, Dry-run/Background/Guide/Drive mode bar, active Now timeline with per-step durations and Stop button, Recent section, and History/Settings/Quit footer.">
@@ -362,32 +364,36 @@ cd app && ./scripts/test.sh                # use this rather than plain `swift t
 What the Linux desktop app includes:
 
 - **Persistent session & frameless popover.** Keeps one live WebSocket connection to the local brain across tasks, renders the dark Canopy popover card (frameless with rounded corners on composited desktops), and exposes a StatusNotifierItem system tray icon with a native right-click context menu (Open/Hide, Stop, Mode switch, Live toggle, History, Settings, Quit).
-- **Four input modes.** `Dry-run` plans without acting; `Background` acts via Linux AT-SPI accessibility without taking over your pointer; `Guide` explains and draws on screen without clicking; `Drive` (explicit opt-in) drives real mouse and keyboard input via X11 `XTest` or the Wayland `RemoteDesktop` portal. `Esc` twice stops everything in every mode; in `Drive` mode, moving the mouse or typing also takes back control immediately.
-- **Voice, on-device STT & spoken replies.** Hold `Ctrl+Space` (X11 global hotkey or Wayland GlobalShortcuts) or click the microphone button to speak. Defaults to local on-device `whisper:small` speech-to-text (no cloud audio required), logs `Heard: "..."` as each transcript arrives, supports `--stt-language` overrides, and optionally speaks replies aloud via local TTS (`espeak-ng` / `spd-say`) with configurable speech rate (`-r`).
-- **Transparent click-through companion & Guide overlay.** A full-screen Cairo overlay draws the animated Canopy Drop Buddy (optionally following your cursor), live microphone RMS pulse rings while listening, parabolic flight with a dotted trail and click ripple while acting, a floating speech pill, and real on-screen Guide annotations (`box`, `circle`, `ellipse`, `line`, `arrow`, `stroke`, `step`, `label`, `card`).
+- **Dual-monitor & multi-screen capture.** Automatically detects multi-monitor X11 layouts via RandR and defaults to **All displays** (capturing and mapping global coordinates across every connected screen, in both Full-screen and Private/Background modes) so Freefall finds and controls apps on secondary monitors. Switch instantly between **All displays**, **Display 1**, or **Display 2** in **Settings → General**.
+- **Four input modes + graceful auto-resume.** `Dry-run` plans without acting; `Background` acts via Linux AT-SPI accessibility without taking over your pointer; `Guide` explains and draws on screen without clicking; `Drive` (explicit opt-in) drives real mouse and keyboard input via X11 `XTest` or the Wayland `RemoteDesktop` portal. Includes a 2.5 s hands-off grace window after starting/allowing actions and up to 3 automatic resumes (waiting 3 s each time) if you accidentally bump the mouse or keyboard; pressing `Esc` twice stops everything immediately.
+- **Hands-Free Local Live voice & on-device STT.** Hold `Ctrl+Space` (customizable global hotkey on X11 / Wayland GlobalShortcuts), click the mic button, or flip the **Live** toggle ON for hands-free continuous local listening (`whisper:small`, `whisper:turbo`, `parakeet:v3`, `canary:180m-flash`). Local Live runs an on-device voice-activity detector (400 ms pre-roll, 1.1 s silence cutoff, short-click rejection) with an automatic TTS echo guard so your voice stays 100% on your machine and works with OmniRoute, Ollama, or any planner.
+- **Offline Kokoro Neural TTS & voice picker.** Replaces robotic system speech with a warm persistent `kokoro-onnx` streaming daemon (`freefall tts --daemon`) that loads once at startup and streams 24 kHz PCM16 directly to PipeWire (`pw-cat` / `paplay` / `aplay`), defaulting to **British Male — George (`bm_george`)** with 11 Kokoro voices (George, Daniel, Lewis, Fable, Emma, Isabella, Heart, Bella, Sky, Michael, Adam) plus System (`spd-say`/`espeak-ng`) fallback. Pick and audition voices immediately in **Settings → General** or **Settings → Voice**, with automatic spoken completion reports when you instruct Freefall by voice.
+- **Transparent click-through companion & Guide overlay.** A full-screen Cairo overlay spanning all monitors draws the animated Canopy Drop Buddy (optionally following your cursor), live microphone RMS pulse rings while listening, parabolic flight with a dotted trail and click ripple while acting, a floating speech pill, and real on-screen Guide annotations (`box`, `circle`, `ellipse`, `line`, `arrow`, `stroke`, `step`, `label`, `card`).
 
 <p align="center">
   <img src="assets/freefall-linux-overlay-dark.png" width="720" alt="Freefall Linux transparent overlay: Guide mode orange bounding box and Step 1 badge around Search field, amber arrow labeled Click here, blue Guide Answer card, animated Canopy Drop Buddy with microphone pulse rings and dotted flight trail, and floating dark speech pill showing Find Jev in Directory.">
 </p>
 
-- **7-pane Settings & OpenAI-compatible gateways (OmniRoute, Ollama, vLLM).** Manage General options, Voice (including an in-app speech model download/status manager for `whisper:small`, `whisper:turbo`, `parakeet:v3`, and `canary:180m-flash`), Models (provider presets, custom OpenAI-compatible Base URL such as OmniRoute at `http://127.0.0.1:20128/v1`, and 5 API key slots saved in the Freedesktop Secret Service keyring), Safety, Shortcuts, Privacy (running-app picker for Private single-app capture, Local Memory in `~/.freefall/memory.json`, and Per-App Notes), and About (diagnostic report).
+- **7-pane Settings & OpenAI-compatible gateways (OmniRoute, Ollama, vLLM).** Opens cleanly in front of the main window with native dark Canopy dropdowns. Manage General (Drop Buddy, instant **Reply voice** & **Capture screen** selectors), Voice (Reply voice, speech rate, instant **Play test reply**, spoken-reply toggles, STT language, and in-app speech model downloader), Models (provider presets, custom OpenAI-compatible Base URL such as OmniRoute at `http://127.0.0.1:20128/v1`, and 5 API key slots saved in the Freedesktop Secret Service keyring), Safety (confirmations, 30 s default countdown, assistive pointer tolerance), Shortcuts (customizable push-to-talk hotkey), Privacy (running-app picker for Private capture, Local Memory, and Per-App Notes), and About (Linux Edition credits & diagnostic report).
 
 <p align="center">
   <img src="assets/freefall-linux-settings-dark.png" width="700" alt="Freefall Linux 7-pane Settings window with General, Voice, Models, Safety, Shortcuts, Privacy, and About tabs, Canopy toggle switches, and Save and Restart Brain action.">
 </p>
 
-- **Split-pane Task History.** Persists runs locally to `~/.local/share/freefall/history.json`, grouped into Today, Yesterday, and Earlier with live search, per-step proportional timing bars, one-click **Replay in Dry-run**, and **Copy log**.
+- **Split-pane Task History & Who's using caller audit.** Persists runs locally to `~/.local/share/freefall/history.json` (grouped into Today, Yesterday, and Earlier with live search, caller badges, per-step proportional timing bars, **Replay in Dry-run**, and **Copy log**) alongside a **Who's using** tab backed by `~/.local/share/freefall/audit.jsonl` tracking every external and local caller (`Voice`, `Desktop`, `Cursor`, `Antigravity`, `Hermes`, `Grok`, `CLI`).
 
 <p align="center">
   <img src="assets/freefall-linux-history-dark.png" width="760" alt="Freefall Linux split-pane History window showing search bar, Today task list, and task detail with four completed steps, proportional timing bars, Replay in Dry-run, and Copy log buttons.">
 </p>
 
-- **Safety & privacy invariants.** AT-SPI password/secret fields are visually blacked out on captured frames before leaving the machine, Private mode fails closed if the target app is not running, consent is requested before the first hosted frame, and API keys stay in the desktop keyring (never written to disk configs or logs).
+- **Safety & privacy invariants.** AT-SPI password/secret fields are visually blacked out on captured frames before leaving the machine, confirmation dialogs pop always-on-top with a spoken alert, 3-layer browser tab protection prefers keyboard shortcuts and left-third tab targeting while guarding tab-close buttons and middle-clicks in the Safety Gate, Private mode fails closed if the target app is not running, consent is requested before the first hosted frame, and API keys stay in the desktop keyring.
 
-Run the Linux Rust tests offline or package `.deb` / AppImage artifacts:
+Run the Linux tests, inspect local neural TTS, or package `.deb` / AppImage artifacts:
 
 ```bash
 cd clients && cargo test --workspace       # offline protocol, core, headless CLI, and linux-app tests
+freefall tts --status                      # verify Kokoro neural TTS engine and model files
+freefall tts --list-voices                 # list available Kokoro British/US voices + system fallback
 make deb-linux                             # Debian/Ubuntu .deb package + systemd --user unit
 make appimage-linux                        # portable Freefall-x86_64.AppImage
 ```
@@ -443,7 +449,7 @@ Grok (xAI API) / OpenAI-compatible HTTP agents / custom scripts (`Authorization:
 - `POST http://127.0.0.1:8766/api/v1/tasks` — start a natural-language task (`{"text": "...", "mode": "drive"}`)
 - `GET http://127.0.0.1:8766/api/v1/tasks/{id}` — check task status, notes, and outcome
 - `POST http://127.0.0.1:8766/api/v1/act` — execute validated command lines (`{"lines": ["click 640 320"]}`)
-- `POST http://127.0.0.1:8766/api/v1/mode` / `POST http://127.0.0.1:8766/api/v1/stop` — switch mode or emergency stop
+- `POST http://127.0.0.1:8766/api/v1/mode` / `POST http://127.0.0.1:8766/api/v1/stop` — switch across all 4 modes (`dry-run`, `background` with optional `target_app`, `guide`, `drive`) or emergency stop
 - `POST http://127.0.0.1:8766/api/v1/say` — speak a short completion report aloud via Freefall's voice (`X-Freefall-Client: Grok` tags the caller)
 - `GET http://127.0.0.1:8766/api/v1/audit` — list who has used Freefall and their recent actions
 - `GET http://127.0.0.1:8766/api/v1/tools` — export xAI Grok / OpenAI function-calling `tools` JSON schema
@@ -456,6 +462,7 @@ freefall call health
 freefall call observe --save /tmp/screen.jpg
 freefall call run "Open Firefox and go to github.com" --wait
 freefall call act 'click 640 320' 'type "hello"'
+freefall call mode drive                    # switch across dry-run, background [--app Name], guide, drive
 freefall call say "Finished checking your inbox."
 freefall call stop
 freefall audit                              # see who is using Freefall (Cursor, Antigravity, Hermes, Grok, Voice, Desktop)
@@ -474,7 +481,7 @@ MCP Tools:
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
 | `freefall_say` | Speak a concise completion report aloud via Freefall's voice and show it in the Answer card |
 | `freefall_stop` | Stop the planner and cancel pending commands |
-| `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+| `freefall_set_mode` | Switch between `dry-run`, `background` (with optional `target_app`), `drive` and `guide` while idle (syncs live with the desktop UI) |
 
 **Tracking who is using Freefall.** Every caller (`Voice`, `Desktop`, `Cursor`, `Antigravity`, `Hermes`, `HTTP API` / `X-Freefall-Client`, `CLI`) is recorded locally in `~/.local/share/freefall/audit.jsonl` (`0600`, no secrets or images) and tagged on tasks in `~/.local/share/freefall/history.json`. Inspect live usage anytime in **History → Who's using**, via `freefall audit`, or via `GET /api/v1/audit`.
 
