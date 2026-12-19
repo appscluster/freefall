@@ -111,11 +111,15 @@ class ElementTable:
         """
         out = []
         for n, el in list(self.elements.items())[:limit]:
-            cx, cy = el["x"] + el["w"] // 2, el["y"] + el["h"] // 2
+            role = element_role(el)
+            # Browser/app tabs place their × close button on the right edge; aim
+            # at the left third (favicon/title) instead of the center.
+            x_off = el["w"] // 3 if role == "tab" and el["w"] >= 48 else el["w"] // 2
+            cx, cy = el["x"] + x_off, el["y"] + el["h"] // 2
             if space == "norm1000":
                 cx, cy = round(cx * 1000 / max(1, self.width)), round(cy * 1000 / max(1, self.height))
             name = element_name(el)
-            line = f"#{n} {element_role(el)}"
+            line = f"#{n} {role}"
             if name:
                 line += " " + quote(name[:PROMPT_VALUE_CHARS])
             value = el.get("value")

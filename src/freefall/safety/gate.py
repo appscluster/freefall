@@ -831,6 +831,15 @@ CLOSE_COMBOS = [{"cmd", "q"}, {"cmd", "w"}]
 # Windows and Linux: Alt+F4 closes the window or app, Ctrl+F4 and Ctrl+W close
 # a tab or document, Ctrl+Q quits (Linux apps, Firefox, Chrome).
 WINDOWS_CLOSE_COMBOS = [{"option", "f4"}, {"control", "f4"}, {"control", "w"}, {"control", "q"}]
+# Tab/window close controls outside a dialog (e.g. a browser tab's × Close
+# button). Clicking one accidentally while trying to select a tab loses the
+# tab just like Ctrl+W, so floor() asks for confirmation unless it sits inside
+# a dialog (where "Close" backs out).
+_TAB_CLOSE_TARGET = re.compile(
+    r"(?i)^(?:close\s+(?:tab|this\s+tab|browser\s+tab|window|document|page)|tab\s+close|close\s+button)$"
+)
+_BARE_CLOSE_TARGET = re.compile(r"(?i)^close$")
+_TAB_ANCESTOR = re.compile(r"(?i)\btab(?:\s+strip|\s+bar|\s+list)?\b")
 CLOSE_REASON = "quits or closes"
 
 
@@ -2057,16 +2066,26 @@ class SafetyGate:
     def floor(cmd: Command, under: str = "", targets: Sequence[dict] = ()) -> str:
         """Why the action asks whatever the score, or "". A target whose own
         names are a risky word (button "Delete selected", an icon button with
-        help "Move to Trash", a Submit button); or a button in a dialog whose
-        title or text is risky (OK under "Delete Report 12?"), unless the
-        button backs out (Cancel, No)."""
+        help "Move to Trash", a Submit button); a browser tab/window Close
+        button outside a dialog (or middle-clicking a tab); or a button in a
+        dialog whose title or text is risky (OK under "Delete Report 12?"),
+        unless the button backs out (Cancel, No)."""
         if under and risky(under):
             return f"target is {under}"
+        is_middle_click = cmd.verb == "click" and cmd.args.get("button") == "middle"
         for el in SafetyGate._elements(cmd, targets):
             names = element_names(el)
             if any(risky(n) for n in names):
                 return f"target is {element_describe(el)}"
             dialog = element_dialog(el)
+            if not dialog and not el.get("layer"):
+                if any(_TAB_CLOSE_TARGET.match(n) for n in names):
+                    return f"target is {element_describe(el)}"
+                ancestor = str(el.get("ancestor") or "")
+                if any(_BARE_CLOSE_TARGET.match(n) for n in names) and _TAB_ANCESTOR.search(ancestor):
+                    return f"target is {element_describe(el)}"
+                if is_middle_click and str(el.get("role") or "").lower() in ("tab", "page tab", "axtab", "axradiobutton"):
+                    return f"middle-click closes {element_describe(el)}"
             if dialog and risky(dialog) and not BACKS_OUT.match(element_name(el)):
                 return f"target is {element_describe(el)} in dialog {quote(dialog[:80])}"
         return ""
