@@ -1762,6 +1762,8 @@ class Session:
                 self.idle()
                 self.validate_mode(args["mode"])
                 self.mode = args["mode"]
+                if self.status == "Paused":
+                    await self.label("Listening")
                 return dict(mode=self.mode)
             case "stop":
                 await self.stop()
@@ -1784,6 +1786,7 @@ class Session:
                 self.validate_mode(self.mode)
 
                 async def act():
+                    await self.label("Working")
                     await self.fresh()
                     return await self.brain().raw(args["lines"])
 

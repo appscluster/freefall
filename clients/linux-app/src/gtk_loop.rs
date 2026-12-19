@@ -104,6 +104,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut answer_is_problem = false;
     let mut answer_note: Option<String> = None;
     let mut current_task: Option<TaskRecord> = None;
+    let mut mcp_act_seq: u64 = 0;
     let mut feedback: Option<String> = None;
     let mut feedback_is_error = false;
     let mut speech_status: Vec<(String, String)> = tools::fetch_speech_model_status();
@@ -348,9 +349,30 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     match trimmed {
                         "Thinking" => ctrl.status = AppStatus::Thinking,
                         "Working" => ctrl.status = AppStatus::Working("Working".into()),
-                        "Paused" => ctrl.status = AppStatus::Paused("Paused".into()),
-                        "Listening" if current_task.is_none() && mic.is_none() => {
-                            ctrl.status = AppStatus::Idle;
+                        "Paused" => {
+                            if let Some(mut task) = current_task.take_if(|t| t.id.starts_with("mcp_act_")) {
+                                task.finish(false, "stopped", Some("Interrupted by user input.".into()));
+                                history.record(task);
+                                if let Some(p) = &history_path {
+                                    let _ = history.save(p);
+                                }
+                            }
+                            ctrl.status = AppStatus::Paused("Paused — user input detected".into());
+                            feedback = Some("Paused — you moved your mouse or pressed a key. Ready for next request.".into());
+                            feedback_is_error = false;
+                        }
+                        "Listening" => {
+                            if let Some(mut task) = current_task.take_if(|t| t.id.starts_with("mcp_act_")) {
+                                let all_ok = task.steps.iter().all(|s| s.status != "failed");
+                                task.finish(all_ok, if all_ok { "done" } else { "failed" }, None);
+                                history.record(task);
+                                if let Some(p) = &history_path {
+                                    let _ = history.save(p);
+                                }
+                            }
+                            if current_task.is_none() && mic.is_none() {
+                                ctrl.status = AppStatus::Idle;
+                            }
                         }
                         _ => {}
                     }
@@ -383,6 +405,16 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     is_click,
                 } => {
                     ctrl.mark_working(&text);
+                    if current_task.is_none() {
+                        mcp_act_seq += 1;
+                        current_task = Some(TaskRecord::new(
+                            format!("mcp_act_{mcp_act_seq}"),
+                            format!("External action: {text}"),
+                            ctrl.mode.as_str(),
+                        ));
+                        feedback = None;
+                        feedback_is_error = false;
+                    }
                     if let Some(t) = current_task.as_mut() {
                         t.push_step(id, text);
                     }
@@ -403,6 +435,32 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 } => {
                     if let Some(t) = current_task.as_mut() {
                         t.finish_step(&id, ok, duration_ms, detail.as_deref());
+                    }
+                    if let Some(t) = &current_task
+                        && t.id.starts_with("mcp_act_")
+                        && t.steps.iter().all(|s| s.status != "active")
+                    {
+                        let mut done_task = current_task.take().unwrap();
+                        let interrupted = detail
+                            .as_deref()
+                            .is_some_and(|d| d.contains("interrupted"));
+                        let note = if interrupted {
+                            Some("Paused — you moved your mouse or pressed a key.".into())
+                        } else {
+                            detail
+                        };
+                        done_task.finish(ok, if ok { "done" } else if interrupted { "stopped" } else { "failed" }, note.clone());
+                        history.record(done_task);
+                        if let Some(p) = &history_path {
+                            let _ = history.save(p);
+                        }
+                        if ok {
+                            ctrl.status = AppStatus::Idle;
+                        } else if interrupted {
+                            ctrl.status = AppStatus::Paused("Paused — user input detected".into());
+                            feedback = note;
+                            feedback_is_error = false;
+                        }
                     }
                 }
                 SessionEvent::Said { text } => {
