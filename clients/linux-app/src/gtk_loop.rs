@@ -35,6 +35,7 @@ fn make_session_params(
     owner_token: &Option<String>,
     ctrl: &crate::state::AppController,
     fake: bool,
+    cli_yes: bool,
     settings: &settings::AppSettings,
     memory: &LocalMemory,
 ) -> SessionParams {
@@ -53,6 +54,7 @@ fn make_session_params(
         assistive_pointer: settings.pointer_tolerance.eq_ignore_ascii_case("assistive"),
         private_app: ctrl.private_app.clone(),
         fake,
+        can_capture: fake || settings.can_capture_real_screen(cli_yes),
         speak: settings.speak_replies,
         drawing_on: settings.drawing_on,
         memory_text,
@@ -110,7 +112,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut app_notes_json: Option<String> = tools::run_app_notes("list", "", "");
 
     // Start persistent WebSocket session immediately!
-    let initial_params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+    let initial_params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
     let session = SessionHandle::spawn(initial_params, confirm_bridge.clone(), draw_bridge.clone());
 
     let send_ui = |gtk: &mut GtkHost,
@@ -514,7 +516,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     return Ok(());
                 }
                 GtkEvent::RetryConnect => {
-                    let params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+                    let params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
                     session.send(SessionCommand::Reconnect(params));
                 }
                 GtkEvent::DismissAnswer => {
@@ -649,7 +651,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                             Ok(()) => {
                                 feedback = None;
                                 let params =
-                                    make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+                                    make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
                                 session.send(SessionCommand::Reconnect(params));
                             }
                             Err(e) => {
@@ -666,7 +668,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         settings.private_app = next.clone();
                         ctrl.private_app = next;
                         let params =
-                            make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+                            make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
                         session.send(SessionCommand::Reconnect(params));
                     }
                 }
@@ -687,7 +689,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                             owner_token = sup.owner_token().map(str::to_string);
                         }
                     }
-                    let params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+                    let params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
                     session.send(SessionCommand::Reconnect(params));
                     view = "ask";
                 }
@@ -812,7 +814,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                                 feedback_is_error = false;
                             }
                             let params =
-                                make_session_params(&brain_url, &owner_token, &ctrl, args.fake, &settings, &memory);
+                                make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
                             session.send(SessionCommand::Reconnect(params));
                         }
                         Err(e) => {

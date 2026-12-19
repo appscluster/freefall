@@ -392,9 +392,18 @@ make deb-linux                             # Debian/Ubuntu .deb package + system
 make appimage-linux                        # portable Freefall-x86_64.AppImage
 ```
 
-## Use it from other agents (MCP)
+## Use it from other agents (MCP, REST & CLI)
 
-`freefall mcp` serves MCP over stdio. For HTTP, set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall mcp --http 127.0.0.1:8766`, and send `Authorization: Bearer <token>` on every request to `http://127.0.0.1:8766/mcp`. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall`.
+External agents — **Cursor**, **Antigravity**, **Hermes**, **Grok**, **Claude Code**, **Codex**, or any HTTP/shell tool — can instruct a running Freefall desktop app (`freefall-linux-app` or `Freefall.app`) through the same mode gate and safety gate.
+
+**One-command auto-setup for Cursor, Antigravity & Hermes:**
+
+```bash
+freefall integrate --apply                  # registers MCP in ~/.cursor/mcp.json, ~/.gemini/antigravity/mcp_config.json, ~/.hermes/config.yaml + Hermes skill
+freefall integrate --print                  # prints ready-to-copy MCP, Grok/REST, and CLI snippets
+```
+
+`freefall mcp` serves MCP over stdio. For HTTP (Streamable HTTP MCP + JSON REST + OpenAPI 3.1 + xAI Grok/OpenAI tool schemas), set `FREEFALL_MCP_TOKEN` to a random secret generated with `openssl rand -hex 32`, start `freefall api --http 127.0.0.1:8766` (or `freefall mcp --http 127.0.0.1:8766`), and send `Authorization: Bearer <token>` on every request. Put your provider keys in the environment the server starts in. If a client cannot find `freefall`, use the full path from `command -v freefall` (or `.venv/bin/freefall`).
 
 Claude Code:
 
@@ -410,16 +419,49 @@ command = "freefall"
 args = ["mcp"]
 ```
 
-Cursor (`.cursor/mcp.json`):
+Cursor (`~/.cursor/mcp.json`) & Antigravity (`~/.gemini/antigravity/mcp_config.json`):
 
 ```json
 { "mcpServers": { "freefall": { "command": "freefall", "args": ["mcp"] } } }
 ```
 
-Tools:
+Hermes (`~/.hermes/config.yaml`):
+
+```yaml
+mcp_servers:
+  freefall:
+    command: "freefall"
+    args: ["mcp"]
+    enabled: true
+```
+
+Grok (xAI API) / OpenAI-compatible HTTP agents / custom scripts (`Authorization: Bearer $FREEFALL_MCP_TOKEN`):
+
+- `POST http://127.0.0.1:8766/mcp` — Streamable HTTP MCP
+- `GET http://127.0.0.1:8766/api/v1/health` — check running desktop app & brain connection
+- `GET http://127.0.0.1:8766/api/v1/observe` — latest screenshot (`jpeg_base64`), mode, label, and tasks
+- `POST http://127.0.0.1:8766/api/v1/tasks` — start a natural-language task (`{"text": "...", "mode": "drive"}`)
+- `GET http://127.0.0.1:8766/api/v1/tasks/{id}` — check task status, notes, and outcome
+- `POST http://127.0.0.1:8766/api/v1/act` — execute validated command lines (`{"lines": ["click 640 320"]}`)
+- `POST http://127.0.0.1:8766/api/v1/mode` / `POST http://127.0.0.1:8766/api/v1/stop` — switch mode or emergency stop
+- `GET http://127.0.0.1:8766/api/v1/tools` — export xAI Grok / OpenAI function-calling `tools` JSON schema
+- `GET http://127.0.0.1:8766/openapi.json` — OpenAPI 3.1 spec
+
+Any shell-capable agent or script (`freefall call`):
+
+```bash
+freefall call health
+freefall call observe --save /tmp/screen.jpg
+freefall call run "Open Firefox and go to github.com" --wait
+freefall call act 'click 640 320' 'type "hello"'
+freefall call stop
+```
+
+MCP Tools:
 
 | Tool | What it does |
 |---|---|
+| `freefall_health` | Check whether the desktop app and brain session are connected |
 | `freefall_observe` | Latest screen frame plus label, mode and tasks |
 | `freefall_run_task` | Start a task (`text`, `mode`, optional `provider` and `decider`); returns a task id |
 | `freefall_task_status`, `freefall_tasks` | Follow one task or list them |
@@ -429,7 +471,7 @@ Tools:
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
 
-Run `freefall serve` with the app connected and the MCP server drives the app through the same brain. With no app connected, it captures the screen itself and runs in dry-run only.
+Run `freefall-linux-app` (Linux) or `Freefall.app` (macOS) and the MCP/REST/CLI bridge automatically discovers the running brain (`8765`–`8775`) and drives the desktop through the same safety gate. With no app connected on macOS, it captures the screen itself and runs in dry-run only.
 
 ## Use any model
 

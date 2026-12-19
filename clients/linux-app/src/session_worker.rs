@@ -36,6 +36,9 @@ pub struct SessionParams {
     pub assistive_pointer: bool,
     pub private_app: Option<String>,
     pub fake: bool,
+    /// True once first-run privacy disclosure has been accepted (or `--fake`/`--yes`),
+    /// allowing live frame streaming for both local prompts and external MCP/REST tools.
+    pub can_capture: bool,
     pub speak: bool,
     pub drawing_on: bool,
     pub memory_text: Option<String>,
@@ -315,6 +318,10 @@ fn connect_session(
     {
         let _ = client.send_memory(mem);
     }
+    let mut last_frame = Instant::now() - Duration::from_secs(10);
+    if params.can_capture && client.capture_once().unwrap_or(false) {
+        last_frame = Instant::now();
+    }
 
     let _ = ev_tx.send(SessionEvent::Connection {
         status: "connected".into(),
@@ -335,7 +342,7 @@ fn connect_session(
         task_seq: 0,
         user_interrupted: false,
         step_started: HashMap::new(),
-        last_frame: Instant::now() - Duration::from_secs(10),
+        last_frame,
     })
 }
 
@@ -642,6 +649,9 @@ fn session_thread(
                             if t.state == "active" && !t.title.trim().is_empty() {
                                 c.task_active = true;
                                 c.task_seq += 1;
+                                if c.params.can_capture && c.client.capture_once().unwrap_or(false) {
+                                    c.last_frame = Instant::now();
+                                }
                                 let _ = ev_tx.send(SessionEvent::TaskStarted {
                                     id: format!("t_{}", c.task_seq),
                                     title: t.title.clone(),
@@ -685,8 +695,19 @@ fn session_thread(
                         _ => {}
                     }
 
-                    // Keep fresh frames flowing while a task or Live mode is active.
-                    if (c.task_active || c.client.live_on) && c.last_frame.elapsed() >= Duration::from_millis(650) {
+                    // Keep fresh frames flowing: 650 ms while acting/Live, and a lightweight
+                    // 1.5 s heartbeat while idle (once disclosure is accepted) so external
+                    // MCP/REST tools (Cursor, Antigravity, Hermes, Grok) always see a fresh frame.
+                    let frame_interval = if c.task_active || c.client.live_on {
+                        Some(Duration::from_millis(650))
+                    } else if c.params.can_capture {
+                        Some(Duration::from_millis(1500))
+                    } else {
+                        None
+                    };
+                    if let Some(interval) = frame_interval
+                        && c.last_frame.elapsed() >= interval
+                    {
                         let _ = c.client.capture_once();
                         c.last_frame = Instant::now();
                     }

@@ -17,17 +17,27 @@ from pydantic import BaseModel, Field
 
 from ..config import load_config
 from ..server import Session, socket_path
+from .rest import rest_routes
 
 Mode = Literal["dry-run", "background", "drive", "guide"]
 
 
 class LocalHTTP(FastMCP):
+    def __init__(self, *args, bridge=None, **kwargs):
+        self._freefall_bridge = bridge
+        super().__init__(*args, **kwargs)
+
     def streamable_http_app(self):
         token = os.environ.get("FREEFALL_MCP_TOKEN", "")
         if len(token) < 32 or not token.isascii() or not token.isprintable() or " " in token:
             raise ValueError("Set FREEFALL_MCP_TOKEN to a random token (32+ printable ASCII characters, no spaces)")
         expected = ("Bearer " + token).encode()
         app = super().streamable_http_app()
+
+        if self._freefall_bridge is not None:
+            base_url = f"http://{self.settings.host}:{self.settings.port}"
+            for route in rest_routes(self._freefall_bridge, base_url=base_url):
+                app.router.routes.append(route)
 
         def authenticate(next_app):
             async def handle(scope, receive, send):
@@ -77,8 +87,18 @@ class Bridge:
             return None
         return reader, writer, token
 
-    async def call(self, op, **args):
-        path = socket_path(int(os.getenv("FREEFALL_PORT", "8765")))
+    @staticmethod
+    def candidate_ports() -> list[int]:
+        raw = os.getenv("FREEFALL_PORT", "").strip()
+        if raw:
+            try:
+                return [int(raw)]
+            except ValueError:
+                pass
+        return list(range(8765, 8776))
+
+    async def _try_control(self, port: int, op: str, args: dict):
+        path = socket_path(port)
         conn = None
         if sys.platform == "win32":
             conn = await self._open_windows(path)
@@ -86,29 +106,84 @@ class Bridge:
             try:
                 reader, writer = await asyncio.open_unix_connection(path, limit=16 << 20)
                 conn = reader, writer, None
-            except (FileNotFoundError, ConnectionRefusedError):
+            except (FileNotFoundError, ConnectionRefusedError, PermissionError, OSError):
                 pass
-        if conn is not None:
-            reader, writer, token = conn
-            request = dict(op=op, **args)
-            if token is not None:
-                request["token"] = token
-            try:
-                writer.write(json.dumps(request).encode() + b"\n")
-                await writer.drain()
-                response = json.loads(await reader.readline())
-            finally:
-                writer.close()
-            if token is not None and response.get("error") == "unauthorized":
-                response = {}  # endpoint file from an older run: use the local session
+        if conn is None:
+            return None
+        reader, writer, token = conn
+        request = dict(op=op, **args)
+        if token is not None:
+            request["token"] = token
+        try:
+            writer.write(json.dumps(request).encode() + b"\n")
+            await writer.drain()
+            raw = await reader.readline()
+            response = json.loads(raw) if raw else {}
+        finally:
+            writer.close()
+        if token is not None and response.get("error") == "unauthorized":
+            return None  # endpoint file from an older run
+        return response
+
+    async def health(self) -> dict:
+        """Check whether a live desktop app + brain session is reachable."""
+        for port in self.candidate_ports():
+            response = await self._try_control(port, "tasks", {})
+            if response is None:
+                continue
+            if response.get("offline"):
+                return {
+                    "connected": False,
+                    "brain_port": port,
+                    "desktop_session": False,
+                    "hint": "Brain is running on port %d, waiting for the Freefall desktop app to connect." % port,
+                }
+            if "value" in response:
+                return {
+                    "connected": True,
+                    "brain_port": port,
+                    "desktop_session": True,
+                    "tasks": response["value"],
+                }
+            if "error" in response:
+                return {
+                    "connected": False,
+                    "brain_port": port,
+                    "error": response["error"],
+                }
+        return {
+            "connected": False,
+            "brain_port": None,
+            "desktop_session": False,
+            "hint": (
+                "No running Freefall desktop app found. Start freefall-linux-app (Linux) or Freefall.app (macOS) "
+                "so external tools can observe and act on your desktop."
+            ),
+        }
+
+    async def call(self, op, **args):
+        for port in self.candidate_ports():
+            response = await self._try_control(port, op, args)
+            if response is None:
+                continue
             if "error" in response:
                 raise ValueError(response["error"])
             if "value" in response:
                 await self.close()
                 return response["value"]
+            if response.get("offline"):
+                break
         if not self.local:
             self.local = Session(load_config())
-        return await self.local.call(op, **args)
+        try:
+            return await self.local.call(op, **args)
+        except Exception as exc:
+            if sys.platform.startswith("linux") and op in ("observe", "run_task", "act", "decide"):
+                raise ValueError(
+                    f"no running Freefall Linux desktop session found ({exc}). "
+                    "Start freefall-linux-app first so MCP/API calls can capture your screen and run actions safely."
+                ) from exc
+            raise
 
 
 def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
@@ -123,14 +198,31 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
 
     # Resolve the SDK lifespan forward reference before settings validation.
     Settings.model_rebuild()
-    server = LocalHTTP if http else FastMCP
-    m = server(
-        "freefall",
-        host=host,
-        port=port,
-        stateless_http=http,
-        lifespan=None if http else lifespan,
-    )
+    if http:
+        m = LocalHTTP(
+            "freefall",
+            bridge=bridge,
+            host=host,
+            port=port,
+            stateless_http=True,
+            lifespan=None,
+        )
+    else:
+        m = FastMCP(
+            "freefall",
+            host=host,
+            port=port,
+            stateless_http=False,
+            lifespan=lifespan,
+        )
+
+    @m.tool()
+    async def freefall_health() -> dict:
+        """Check whether the local Freefall desktop app and brain session are connected."""
+        if hasattr(bridge, "health"):
+            return await bridge.health()
+        tasks = await bridge.call("tasks")
+        return {"connected": True, "desktop_session": True, "tasks": tasks}
 
     @m.tool()
     async def freefall_observe():

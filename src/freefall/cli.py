@@ -1620,9 +1620,55 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["parakeet:v3", "canary:180m-flash", "whisper:small", "whisper:turbo"],
     )
     speech.set_defaults(func=cmd_speech_model)
-    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP")
+    mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP (+ REST/OpenAPI)")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
     mcp.set_defaults(func=cmd_mcp)
+
+    api = sub.add_parser(
+        "api",
+        help="start local authenticated HTTP MCP + JSON REST + OpenAPI + Grok tools server",
+    )
+    api.add_argument("--http", default="127.0.0.1:8766", metavar="127.0.0.1:8766")
+    api.set_defaults(func=cmd_mcp)
+
+    call = sub.add_parser(
+        "call",
+        help="instruct a running Freefall desktop app from any CLI, script, or agent",
+    )
+    csub = call.add_subparsers(dest="call_op", required=True)
+    csub.add_parser("health", help="check whether the Freefall desktop app is connected")
+    c_obs = csub.add_parser("observe", help="get current screen metadata and optionally save JPEG")
+    c_obs.add_argument("--save", metavar="PATH", help="save screenshot JPEG to PATH")
+    c_run = csub.add_parser("run", help="start a natural-language desktop task")
+    c_run.add_argument("text", help="task instruction")
+    c_run.add_argument("--mode", choices=["dry-run", "background", "guide", "drive"])
+    c_run.add_argument("--provider")
+    c_run.add_argument("--decider")
+    c_run.add_argument("--wait", action="store_true", help="wait until the task finishes")
+    c_run.add_argument("--timeout", type=float, default=120.0, help="seconds to wait with --wait")
+    c_st = csub.add_parser("status", help="check status of one task by numeric id")
+    c_st.add_argument("task_id", type=int)
+    csub.add_parser("tasks", help="list tasks in the current session")
+    c_act = csub.add_parser("act", help="run validated command grammar lines through safety")
+    c_act.add_argument("lines", nargs="+", help="one or more Freefall command lines")
+    c_mode = csub.add_parser("mode", help="switch input mode while idle")
+    c_mode.add_argument("mode", choices=["dry-run", "background", "guide", "drive"])
+    csub.add_parser("stop", help="stop the current task and pending commands")
+    call.set_defaults(func=cmd_call)
+
+    integ = sub.add_parser(
+        "integrate",
+        help="register Freefall MCP in Cursor, Antigravity, and Hermes, or print Grok/HTTP snippets",
+    )
+    integ.add_argument("--apply", action="store_true", help="write MCP config entries into detected tools")
+    integ.add_argument(
+        "--target",
+        action="append",
+        choices=["cursor", "antigravity", "hermes"],
+        help="limit --apply to specific tool(s) (repeatable)",
+    )
+    integ.add_argument("--print", dest="print_snippets", action="store_true", help="print config & Grok/REST snippets")
+    integ.set_defaults(func=cmd_integrate)
     from .update import add_parser as add_update_parser
 
     add_update_parser(sub)  # freefall update check|download (design: src/freefall/update.py)
@@ -1986,6 +2032,24 @@ def cmd_mcp(args):
     from .mcp import run
 
     run(args.http)
+
+
+def cmd_call(args):
+    from .integrate import run_call
+
+    return run_call(args)
+
+
+def cmd_integrate(args):
+    from .integrate import apply_integrations, render_snippets
+
+    if args.apply:
+        res = apply_integrations(args.target)
+        print(json.dumps(res, indent=2))
+        if not args.print_snippets:
+            return 0
+    print(render_snippets())
+    return 0
 
 
 def main(argv: list[str] | None = None) -> int:
