@@ -7,9 +7,26 @@
 #![cfg(target_os = "linux")]
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+const MAX_RESUME_RETRIES: u8 = 3;
+const RESUME_WAIT_SECS: u64 = 3;
+const HANDS_OFF_GRACE_MS: u64 = 2500;
+
+fn now_epoch_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn arm_grace(grace: &AtomicU64, duration_ms: u64) {
+    grace.store(now_epoch_ms().saturating_add(duration_ms), Ordering::Relaxed);
+}
 
 use freefall_client_core::fakes;
 use freefall_client_core::lines::{self, Button, Line};
@@ -55,6 +72,7 @@ pub enum SessionCommand {
     InsertAnswer { text: String },
     SetMemory { text: String },
     Stop,
+    ArmGrace { duration_ms: u64 },
     ClearDrawings,
     Shutdown,
 }
@@ -100,6 +118,15 @@ pub enum SessionEvent {
         state: String,
         note: Option<String>,
         interrupted: bool,
+    },
+    ResumeScheduled {
+        attempt: u8,
+        max_attempts: u8,
+        wait_secs: u64,
+    },
+    Resuming {
+        attempt: u8,
+        max_attempts: u8,
     },
     LiveState {
         on: bool,
@@ -210,12 +237,17 @@ struct LiveConn {
     client: Client<WsTransport>,
     playback: Option<std::rc::Rc<std::cell::RefCell<AudioPlayback>>>,
     params: SessionParams,
+    grace_until_ms: Arc<AtomicU64>,
     emitted_said: usize,
     emitted_labels: usize,
     emitted_results: usize,
     emitted_transcripts: usize,
     task_active: bool,
     task_seq: u64,
+    active_prompt: Option<String>,
+    resume_retries: u8,
+    resume_at: Option<Instant>,
+    resuming_continuation: bool,
     user_interrupted: bool,
     step_started: HashMap<String, Instant>,
     last_frame: Instant,
@@ -290,9 +322,11 @@ fn connect_session(
     let mut client = Client::new(cfg, transport, backends);
 
     let non_acting = matches!(params.mode, Mode::DryRun | Mode::Guide);
+    let grace_until_ms = Arc::new(AtomicU64::new(0));
+    let grace_mon = grace_until_ms.clone();
     client.set_user_monitor(Box::new(move || {
         let mut evs = monitor.as_mut().map(|m| m.drain()).unwrap_or_default();
-        if non_acting {
+        if non_acting || now_epoch_ms() < grace_mon.load(Ordering::Relaxed) {
             evs.retain(|e| matches!(e.kind, UserEventKind::KeyDown { escape: true }));
         }
         evs
@@ -356,12 +390,17 @@ fn connect_session(
         client,
         playback,
         params: params.clone(),
+        grace_until_ms,
         emitted_said: 0,
         emitted_labels: 0,
         emitted_results: 0,
         emitted_transcripts: 0,
         task_active: false,
         task_seq: 0,
+        active_prompt: None,
+        resume_retries: 0,
+        resume_at: None,
+        resuming_continuation: false,
         user_interrupted: false,
         step_started: HashMap::new(),
         last_frame,
@@ -424,6 +463,11 @@ fn session_thread(
                         }
                     }
                 }
+                SessionCommand::ArmGrace { duration_ms } => {
+                    if let Some(c) = conn.as_mut() {
+                        arm_grace(&c.grace_until_ms, duration_ms);
+                    }
+                }
                 SessionCommand::Stop => {
                     if let Some(c) = conn.as_mut() {
                         if let Some(pb) = &c.playback {
@@ -435,6 +479,10 @@ fn session_thread(
                         // Trigger stop on the brain, then cleanly reconnect so the
                         // persistent session stays ready for the next request.
                         c.task_active = false;
+                        c.active_prompt = None;
+                        c.resume_retries = 0;
+                        c.resume_at = None;
+                        c.resuming_continuation = false;
                         conn = None;
                         next_reconnect = Instant::now();
                         let _ = ev_tx.send(SessionEvent::TaskFinished {
@@ -457,7 +505,12 @@ fn session_thread(
                     }
                     if let Some(c) = conn.as_mut() {
                         c.client.reset_stop();
+                        arm_grace(&c.grace_until_ms, HANDS_OFF_GRACE_MS);
                         c.user_interrupted = false;
+                        c.resume_retries = 0;
+                        c.resume_at = None;
+                        c.resuming_continuation = false;
+                        c.active_prompt = Some(text.clone());
                         c.step_started.clear();
                         c.task_seq += 1;
                         let task_id = format!("t_{}", c.task_seq);
@@ -487,7 +540,12 @@ fn session_thread(
                     }
                     if let Some(c) = conn.as_mut() {
                         c.client.reset_stop();
+                        arm_grace(&c.grace_until_ms, HANDS_OFF_GRACE_MS);
                         c.user_interrupted = false;
+                        c.resume_retries = 0;
+                        c.resume_at = None;
+                        c.resuming_continuation = false;
+                        c.active_prompt = None;
                         c.step_started.clear();
                         let send_res = ensure_frame(c).and_then(|()| {
                             for chunk in samples.chunks(CHUNK_SAMPLES) {
@@ -588,6 +646,10 @@ fn session_thread(
                 if let Some(pb) = &c.playback {
                     pb.borrow_mut().stop();
                 }
+                c.resume_at = None;
+                c.active_prompt = None;
+                c.resume_retries = 0;
+                c.resuming_continuation = false;
                 if c.task_active {
                     c.task_active = false;
                     let _ = ev_tx.send(SessionEvent::TaskFinished {
@@ -602,6 +664,39 @@ fn session_thread(
                 conn = None;
                 next_reconnect = Instant::now() + Duration::from_millis(200);
                 continue;
+            }
+
+            // Auto-resume a paused task after the hands-off settle delay (up to 3 retries).
+            if let Some(at) = c.resume_at
+                && Instant::now() >= at
+            {
+                c.resume_at = None;
+                if let Some(orig) = c.active_prompt.clone() {
+                    arm_grace(&c.grace_until_ms, HANDS_OFF_GRACE_MS);
+                    let _ = c.client.poll_user();
+                    c.client.reset_stop();
+                    c.user_interrupted = false;
+                    c.resuming_continuation = true;
+                    let attempt = c.resume_retries;
+                    let cont = format!("Continue and finish this task from the current screen state: {orig}");
+                    let _ = ev_tx.send(SessionEvent::Resuming {
+                        attempt,
+                        max_attempts: MAX_RESUME_RETRIES,
+                    });
+                    if let Err(e) = ensure_frame(c).and_then(|()| c.client.send_text_opts(&cont, false)) {
+                        c.active_prompt = None;
+                        c.resume_retries = 0;
+                        c.resuming_continuation = false;
+                        let _ = ev_tx.send(SessionEvent::TaskFinished {
+                            landed: false,
+                            state: "failed".into(),
+                            note: Some(e),
+                            interrupted: false,
+                        });
+                    } else {
+                        c.task_active = true;
+                    }
+                }
             }
 
             match c.client.pump(Duration::from_millis(35)) {
@@ -683,17 +778,32 @@ fn session_thread(
                         Some(BrainEvent::TaskUpdated(t)) => {
                             if t.state == "active" && !t.title.trim().is_empty() {
                                 c.task_active = true;
-                                c.task_seq += 1;
+                                arm_grace(&c.grace_until_ms, HANDS_OFF_GRACE_MS);
                                 if c.params.can_capture && c.client.capture_once().unwrap_or(false) {
                                     c.last_frame = Instant::now();
                                 }
-                                let _ = ev_tx.send(SessionEvent::TaskStarted {
-                                    id: format!("t_{}", c.task_seq),
-                                    title: t.title.clone(),
-                                    mode: c.params.mode,
-                                });
+                                if c.resuming_continuation {
+                                    // Keep the existing task card and original prompt across resume retries.
+                                    c.resuming_continuation = false;
+                                } else {
+                                    c.task_seq += 1;
+                                    c.resume_retries = 0;
+                                    c.resume_at = None;
+                                    if c.active_prompt.is_none() {
+                                        c.active_prompt = Some(t.title.clone());
+                                    }
+                                    let _ = ev_tx.send(SessionEvent::TaskStarted {
+                                        id: format!("t_{}", c.task_seq),
+                                        title: t.title.clone(),
+                                        mode: c.params.mode,
+                                    });
+                                }
                             } else if t.state == "done" {
                                 c.task_active = false;
+                                c.active_prompt = None;
+                                c.resume_retries = 0;
+                                c.resume_at = None;
+                                c.resuming_continuation = false;
                                 let _ = ev_tx.send(SessionEvent::TaskFinished {
                                     landed: true,
                                     state: "done".into(),
@@ -702,18 +812,43 @@ fn session_thread(
                                 });
                             } else if t.state == "stopped" {
                                 c.task_active = false;
-                                let note = if c.user_interrupted {
-                                    Some("Paused — you moved your mouse or pressed a key.".into())
+                                if c.user_interrupted
+                                    && !c.client.stopped()
+                                    && c.active_prompt.is_some()
+                                    && c.resume_retries < MAX_RESUME_RETRIES
+                                {
+                                    c.resume_retries += 1;
+                                    c.user_interrupted = false;
+                                    c.resume_at = Some(Instant::now() + Duration::from_secs(RESUME_WAIT_SECS));
+                                    // Ignore trailing hand-off movement during the settle countdown (Esc twice still stops).
+                                    arm_grace(&c.grace_until_ms, RESUME_WAIT_SECS * 1000);
+                                    let _ = ev_tx.send(SessionEvent::ResumeScheduled {
+                                        attempt: c.resume_retries,
+                                        max_attempts: MAX_RESUME_RETRIES,
+                                        wait_secs: RESUME_WAIT_SECS,
+                                    });
                                 } else {
-                                    Some("Task stopped.".into())
-                                };
-                                let _ = ev_tx.send(SessionEvent::TaskFinished {
-                                    landed: false,
-                                    state: "stopped".into(),
-                                    note,
-                                    interrupted: c.user_interrupted,
-                                });
-                                c.user_interrupted = false;
+                                    let note = if c.user_interrupted {
+                                        Some(format!(
+                                            "Stopped after {} resume attempts (user input detected).",
+                                            c.resume_retries
+                                        ))
+                                    } else {
+                                        Some("Task stopped.".into())
+                                    };
+                                    let interrupted = c.user_interrupted;
+                                    c.user_interrupted = false;
+                                    c.active_prompt = None;
+                                    c.resume_retries = 0;
+                                    c.resume_at = None;
+                                    c.resuming_continuation = false;
+                                    let _ = ev_tx.send(SessionEvent::TaskFinished {
+                                        landed: false,
+                                        state: "stopped".into(),
+                                        note,
+                                        interrupted,
+                                    });
+                                }
                             }
                         }
                         Some(BrainEvent::LiveState(ls)) => {

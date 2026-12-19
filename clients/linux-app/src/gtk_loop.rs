@@ -612,6 +612,39 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         }
                     }
                 }
+                SessionEvent::ResumeScheduled {
+                    attempt,
+                    max_attempts,
+                    wait_secs,
+                } => {
+                    let msg = format!(
+                        "Paused — let go of mouse/keyboard, resuming in {wait_secs}s ({attempt}/{max_attempts})…"
+                    );
+                    ctrl.status = AppStatus::Paused(msg.clone());
+                    feedback = Some(msg);
+                    feedback_is_error = false;
+                    if let Some(t) = current_task.as_mut() {
+                        t.push_step(
+                            format!("resume_wait_{attempt}"),
+                            format!("Paused — resuming in {wait_secs}s ({attempt}/{max_attempts})"),
+                        );
+                    }
+                    if settings.speak_replies || (settings.speak_on_voice && task_was_voice) {
+                        speaker.speak_with_rate(
+                            &format!("Paused. Hands off, resuming in {wait_secs} seconds."),
+                            settings.voice_rate,
+                        );
+                    }
+                }
+                SessionEvent::Resuming { attempt, max_attempts } => {
+                    let msg = format!("Resuming ({attempt}/{max_attempts})…");
+                    ctrl.status = AppStatus::Thinking;
+                    feedback = Some(msg);
+                    feedback_is_error = false;
+                    if let Some(t) = current_task.as_mut() {
+                        t.finish_step(&format!("resume_wait_{attempt}"), true, 3000, None);
+                    }
+                }
                 SessionEvent::LiveState { on, detail, error } => {
                     live_on = on;
                     live_detail = detail;
@@ -1036,7 +1069,11 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 GtkEvent::ConfirmReply { approved, .. } => {
                     if let Some(outcome) = confirm_pill.resolve_explicit(approved, now) {
                         match outcome {
-                            ConfirmOutcome::Approved => ctrl.mark_working("Confirmed action"),
+                            ConfirmOutcome::Approved => {
+                                // Give the user 2.5s to lift their hand off the mouse after clicking Allow.
+                                session.send(SessionCommand::ArmGrace { duration_ms: 2500 });
+                                ctrl.mark_working("Confirmed action");
+                            }
                             ConfirmOutcome::Denied => ctrl.push_step("Confirmation cancelled"),
                             ConfirmOutcome::TimedOut => ctrl.push_step("Confirmation timed out"),
                         }
