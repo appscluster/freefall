@@ -1622,6 +1622,7 @@ def build_parser() -> argparse.ArgumentParser:
     speech.set_defaults(func=cmd_speech_model)
     mcp = sub.add_parser("mcp", help="expose local brain tools over stdio or HTTP (+ REST/OpenAPI)")
     mcp.add_argument("--http", metavar="127.0.0.1:8766")
+    mcp.add_argument("--client", help="caller name recorded in audit log (e.g. Cursor, Antigravity, Hermes)")
     mcp.set_defaults(func=cmd_mcp)
 
     api = sub.add_parser(
@@ -1629,12 +1630,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="start local authenticated HTTP MCP + JSON REST + OpenAPI + Grok tools server",
     )
     api.add_argument("--http", default="127.0.0.1:8766", metavar="127.0.0.1:8766")
+    api.add_argument("--client", default="HTTP API", help="default caller label when X-Freefall-Client header is absent")
     api.set_defaults(func=cmd_mcp)
 
     call = sub.add_parser(
         "call",
         help="instruct a running Freefall desktop app from any CLI, script, or agent",
     )
+    call.add_argument("--client", default="CLI", help="caller label recorded in the audit log")
     csub = call.add_subparsers(dest="call_op", required=True)
     csub.add_parser("health", help="check whether the Freefall desktop app is connected")
     c_obs = csub.add_parser("observe", help="get current screen metadata and optionally save JPEG")
@@ -1654,7 +1657,18 @@ def build_parser() -> argparse.ArgumentParser:
     c_mode = csub.add_parser("mode", help="switch input mode while idle")
     c_mode.add_argument("mode", choices=["dry-run", "background", "guide", "drive"])
     csub.add_parser("stop", help="stop the current task and pending commands")
+    c_say = csub.add_parser("say", help="speak a short status/completion report aloud via the desktop app")
+    c_say.add_argument("text", help="text to speak")
     call.set_defaults(func=cmd_call)
+
+    aud = sub.add_parser(
+        "audit",
+        help="show who is using Freefall (recent callers and actions from audit.jsonl)",
+    )
+    aud.add_argument("--tail", type=int, default=20, help="number of recent events to show (default 20)")
+    aud.add_argument("--clients", action="store_true", help="show caller summary only")
+    aud.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    aud.set_defaults(func=cmd_audit)
 
     integ = sub.add_parser(
         "integrate",
@@ -2031,13 +2045,40 @@ def cmd_speech_model(args):
 def cmd_mcp(args):
     from .mcp import run
 
-    run(args.http)
+    run(args.http, client_name=getattr(args, "client", None))
 
 
 def cmd_call(args):
     from .integrate import run_call
 
     return run_call(args)
+
+
+def cmd_audit(args):
+    from . import audit
+
+    clients = audit.summarize_clients(limit=200)
+    events = audit.recent_events(limit=max(1, args.tail))
+    if args.json:
+        print(json.dumps({"path": str(audit.audit_path()), "clients": clients, "events": events}, indent=2))
+        return 0
+    print(f"Audit log: {audit.audit_path()}")
+    if not clients:
+        print("No caller activity recorded yet.")
+        return 0
+    print("\nClients:")
+    for c in clients:
+        status = "ok" if c.get("last_ok", True) else "error"
+        print(
+            f"  {c['client']:<14} {c['calls']:>3} calls  last: {c['last_time']}  "
+            f"[{c['last_op']} {status}] {c['last_detail']}"
+        )
+    if not args.clients and events:
+        print(f"\nRecent activity (latest {len(events)}):")
+        for ev in events:
+            status = "ok" if ev.get("ok", True) else f"err: {ev.get('error', '')}"
+            print(f"  {ev.get('time', '')}  {ev.get('client', ''):<12}  {ev.get('op', ''):<10}  {status}  {ev.get('detail', '')}")
+    return 0
 
 
 def cmd_integrate(args):

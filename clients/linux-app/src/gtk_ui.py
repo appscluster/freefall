@@ -2744,10 +2744,15 @@ class SettingsWindow(Gtk.Window):
 
         # Spoken replies
         sp_sec = self._section(box, "Spoken replies")
+        self.sw_speak_on_voice = self._toggle_row(
+            sp_sec,
+            "Speak back when I instruct using voice",
+            "Automatically reads back what Freefall did after push-to-talk or mic requests.",
+        )
         self.sw_speak = self._toggle_row(
             sp_sec,
-            "Speak replies aloud",
-            "Reads Freefall answers locally (spd-say) or streams voice_out. Esc or Talk stops immediately.",
+            "Always speak replies aloud (typed & external agents)",
+            "Reads all Freefall answers and completion summaries locally (spd-say). Esc or Talk stops immediately.",
         )
         rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         rl = Gtk.Label(label="Speech rate")
@@ -3073,6 +3078,7 @@ class SettingsWindow(Gtk.Window):
                 "private_app": self.priv_entry.get_text().strip(),
                 "allow_drive": self.sw_drive.get_active(),
                 "speak_replies": self.sw_speak.get_active(),
+                "speak_on_voice": self.sw_speak_on_voice.get_active(),
                 "show_buddy": self.sw_buddy.get_active(),
                 "follow_cursor": self.sw_follow.get_active(),
                 "drawing_on": self.sw_draw.get_active(),
@@ -3102,6 +3108,7 @@ class SettingsWindow(Gtk.Window):
             self.sw_follow.set_active(bool(msg.get("follow_cursor", True)))
             self.sw_draw.set_active(bool(msg.get("drawing_on", True)))
             self.sw_speak.set_active(bool(msg.get("speak_replies", False)))
+            self.sw_speak_on_voice.set_active(bool(msg.get("speak_on_voice", True)))
             self.sw_drive.set_active(bool(msg.get("drive_consent", False)))
             self.sw_confirm.set_active(bool(msg.get("confirm_risky", True)))
             self.sw_memory.set_active(bool(msg.get("memory_enabled", False)))
@@ -3269,20 +3276,32 @@ class HistoryWindow(Gtk.Window):
         self.connect("delete-event", lambda _w, _e: (self.hide(), True)[1])
 
         self._tasks: list[dict] = []
+        self._audit: dict = {}
         self._selected_id: str | None = None
+        self._tab = "tasks"
 
         outer = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=0)
         self.add(outer)
 
-        # Left sidebar (250px): search + Today/Yesterday/Earlier grouped list
+        # Left sidebar (250px): Tasks / Callers switcher + search + grouped list
         left = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        left.set_size_request(250, -1)
+        left.set_size_request(255, -1)
         left.get_style_context().add_class("ff-sidebar")
         left.set_border_width(10)
         outer.pack_start(left, False, False, 0)
 
+        tab_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
+        self.tab_tasks_btn = Gtk.Button(label="Tasks")
+        self.tab_audit_btn = Gtk.Button(label="Who's using")
+        for btn, key in ((self.tab_tasks_btn, "tasks"), (self.tab_audit_btn, "audit")):
+            btn.get_style_context().add_class("ff-secondary-btn")
+            btn.connect("clicked", lambda _b, k=key: self._set_tab(k))
+            set_pointer_cursor(btn)
+            tab_row.pack_start(btn, True, True, 0)
+        left.pack_start(tab_row, False, False, 0)
+
         self.search_entry = Gtk.Entry()
-        self.search_entry.set_placeholder_text("Search tasks")
+        self.search_entry.set_placeholder_text("Search tasks or callers")
         self.search_entry.get_style_context().add_class("ff-input")
         self.search_entry.connect("changed", lambda _e: self._rebuild_list())
         left.pack_start(self.search_entry, False, False, 0)
@@ -3304,8 +3323,18 @@ class HistoryWindow(Gtk.Window):
         r_scroll.add(self.detail_box)
         outer.pack_start(r_scroll, True, True, 0)
 
-    def sync_tasks(self, tasks: list[dict]) -> None:
+    def _set_tab(self, key: str) -> None:
+        self._tab = key
+        self._rebuild_list()
+        self._rebuild_detail()
+
+    def sync_tasks(self, tasks: list[dict], audit_json: str | None = None) -> None:
         self._tasks = list(tasks)
+        if audit_json:
+            try:
+                self._audit = json.loads(audit_json)
+            except Exception:
+                self._audit = {}
         if self._selected_id is None and self._tasks:
             self._selected_id = str(self._tasks[0].get("id", ""))
         self._rebuild_list()
@@ -3313,7 +3342,13 @@ class HistoryWindow(Gtk.Window):
 
     def _filtered(self) -> list[dict]:
         q = self.search_entry.get_text().strip().lower()
-        return [t for t in self._tasks if not q or q in str(t.get("title", "")).lower()]
+        return [
+            t
+            for t in self._tasks
+            if not q
+            or q in str(t.get("title", "")).lower()
+            or q in str(t.get("source", "Desktop")).lower()
+        ]
 
     def _rebuild_list(self) -> None:
         for child in self.list_box.get_children():
@@ -3359,6 +3394,10 @@ class HistoryWindow(Gtk.Window):
                 tl.set_ellipsize(Pango.EllipsizeMode.END)
                 tl.get_style_context().add_class("ff-body")
                 row.pack_start(tl, True, True, 0)
+                src = str(t.get("source") or "Desktop")
+                sl = Gtk.Label(label=src)
+                sl.get_style_context().add_class("ff-keycap")
+                row.pack_end(sl, False, False, 0)
                 dl = Gtk.Label(label=format_duration_ms(int(t.get("duration_ms") or 0)))
                 dl.get_style_context().add_class("ff-mono")
                 row.pack_end(dl, False, False, 0)
@@ -3369,6 +3408,7 @@ class HistoryWindow(Gtk.Window):
         self.list_box.show_all()
 
     def _select(self, tid: str) -> None:
+        self._tab = "tasks"
         self._selected_id = tid
         self._rebuild_list()
         self._rebuild_detail()
@@ -3376,6 +3416,63 @@ class HistoryWindow(Gtk.Window):
     def _rebuild_detail(self) -> None:
         for child in self.detail_box.get_children():
             self.detail_box.remove(child)
+        if self._tab == "audit":
+            hdr = Gtk.Label(label="Who's using Freefall")
+            hdr.set_xalign(0.0)
+            hdr.get_style_context().add_class("ff-title")
+            self.detail_box.pack_start(hdr, False, False, 0)
+            path_lbl = Gtk.Label(label=f"Audit log: {self._audit.get('path', '~/.local/share/freefall/audit.jsonl')}")
+            path_lbl.set_xalign(0.0)
+            path_lbl.set_selectable(True)
+            path_lbl.get_style_context().add_class("ff-caption")
+            self.detail_box.pack_start(path_lbl, False, False, 0)
+
+            clients = self._audit.get("clients") or []
+            ccard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+            ccard.get_style_context().add_class("ff-card")
+            if not clients:
+                el = Gtk.Label(label="No external or voice calls logged yet.")
+                el.set_xalign(0.0)
+                el.get_style_context().add_class("ff-callout")
+                ccard.pack_start(el, False, False, 0)
+            else:
+                for c in clients:
+                    r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    cl = Gtk.Label(label=str(c.get("client", "unknown")))
+                    cl.get_style_context().add_class("ff-keycap")
+                    r.pack_start(cl, False, False, 0)
+                    info = Gtk.Label(
+                        label=f"{c.get('calls', 0)} calls · last: {c.get('last_time', '')} ({c.get('last_op', '')})"
+                    )
+                    info.set_xalign(0.0)
+                    info.set_ellipsize(Pango.EllipsizeMode.END)
+                    info.get_style_context().add_class("ff-body")
+                    r.pack_start(info, True, True, 0)
+                    ccard.pack_start(r, False, False, 0)
+            self.detail_box.pack_start(ccard, False, False, 0)
+
+            events = self._audit.get("events") or []
+            if events:
+                eh = Gtk.Label(label="RECENT CALLER ACTIVITY")
+                eh.set_xalign(0.0)
+                eh.get_style_context().add_class("ff-section-hdr")
+                self.detail_box.pack_start(eh, False, False, 0)
+                ecard = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+                ecard.get_style_context().add_class("ff-card")
+                for ev in events[:20]:
+                    r = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+                    r.pack_start(DotIndicator(6, 0x38C98B if ev.get("ok", True) else 0xFF5577), False, False, 0)
+                    ts = str(ev.get("time", ""))[-8:]
+                    txt = f"{ts}  [{ev.get('client', '')}] {ev.get('op', '')}  {ev.get('detail', '')}"
+                    el = Gtk.Label(label=txt)
+                    el.set_xalign(0.0)
+                    el.set_ellipsize(Pango.EllipsizeMode.END)
+                    el.get_style_context().add_class("ff-caption")
+                    r.pack_start(el, True, True, 0)
+                    ecard.pack_start(r, False, False, 0)
+                self.detail_box.pack_start(ecard, False, False, 0)
+            self.detail_box.show_all()
+            return
         vis = self._filtered()
         task = next((t for t in vis if str(t.get("id", "")) == self._selected_id), vis[0] if vis else None)
         if task is None:
@@ -3393,8 +3490,9 @@ class HistoryWindow(Gtk.Window):
         self.detail_box.pack_start(title, False, False, 0)
 
         steps = task.get("steps") or []
+        src = str(task.get("source") or "Desktop")
         meta = Gtk.Label(
-            label=f"{str(task.get('mode', '')).capitalize()} · {len(steps)} actions · {format_duration_ms(int(task.get('duration_ms') or 0))}"
+            label=f"Source: {src} · {str(task.get('mode', '')).capitalize()} · {len(steps)} actions · {format_duration_ms(int(task.get('duration_ms') or 0))}"
         )
         meta.set_xalign(0.0)
         meta.get_style_context().add_class("ff-callout")
@@ -3543,7 +3641,7 @@ def main() -> None:
             return False
         if kind == "state":
             settings_win.sync_state(msg)
-            history_win.sync_tasks(msg.get("recent_tasks") or [])
+            history_win.sync_tasks(msg.get("recent_tasks") or [], msg.get("audit_json"))
         return win.apply_message(msg)
 
     def reader() -> None:

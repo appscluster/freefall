@@ -474,14 +474,26 @@ impl LocalSpeaker {
         if trimmed.is_empty() {
             return;
         }
+        // Keep spoken summaries concise and clear.
+        let spoken: String = trimmed.chars().take(420).collect();
         let spd_rate = ((rate.min(100) as i32) - 50).to_string();
-        if let Ok(child) = std::process::Command::new("spd-say")
-            .args(["-w", "-r", &spd_rate, trimmed])
+        // Prefer speech-dispatcher with a clean English voice; fall back to espeak-ng.
+        let spawned = std::process::Command::new("spd-say")
+            .args(["-w", "-l", "en", "-t", "female1", "-r", &spd_rate, "--", &spoken])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-        {
+            .or_else(|_| {
+                let wpm = (130 + (rate.min(100) as i32) * 12 / 10).to_string();
+                std::process::Command::new("espeak-ng")
+                    .args(["-s", &wpm, "--", &spoken])
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()
+            });
+        if let Ok(child) = spawned {
             self.child = Some(child);
         }
     }

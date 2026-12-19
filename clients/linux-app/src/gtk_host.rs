@@ -56,6 +56,8 @@ pub enum GtkEvent {
         #[serde(default)]
         speak_replies: bool,
         #[serde(default)]
+        speak_on_voice: Option<bool>,
+        #[serde(default)]
         show_buddy: Option<bool>,
         #[serde(default)]
         follow_cursor: Option<bool>,
@@ -132,6 +134,7 @@ pub struct UiSnapshot<'a> {
     pub speech_status: &'a [(String, String)],
     pub running_apps: &'a [String],
     pub app_notes_json: Option<&'a str>,
+    pub audit_json: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -152,6 +155,7 @@ struct StatePayload<'a> {
     provider: &'a str,
     stt: &'a str,
     speak_replies: bool,
+    speak_on_voice: bool,
     ptt_shortcut: &'a str,
     private_app: Option<&'a str>,
     drive_consent: bool,
@@ -180,6 +184,7 @@ struct StatePayload<'a> {
     speech_status: &'a [(String, String)],
     running_apps: &'a [String],
     app_notes_json: Option<&'a str>,
+    audit_json: Option<&'a str>,
 }
 
 /// Build the model preset list, ensuring the user's currently selected model
@@ -308,6 +313,7 @@ impl GtkHost {
             provider: &snap.settings.provider,
             stt: &snap.settings.stt,
             speak_replies: snap.settings.speak_replies,
+            speak_on_voice: snap.settings.speak_on_voice,
             ptt_shortcut: &snap.settings.ptt_shortcut,
             private_app: snap.ctrl.private_app.as_deref(),
             drive_consent: snap.ctrl.drive_consent,
@@ -339,6 +345,7 @@ impl GtkHost {
             speech_status: snap.speech_status,
             running_apps: snap.running_apps,
             app_notes_json: snap.app_notes_json,
+            audit_json: snap.audit_json,
         };
         if let Ok(line) = serde_json::to_string(&payload) {
             let _ = writeln!(self.stdin, "{line}");

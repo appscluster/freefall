@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 from starlette.testclient import TestClient
 
+from freefall import audit
 from freefall.integrate import (
     HERMES_SKILL_MD,
     apply_integrations,
@@ -53,6 +54,8 @@ class FakeBridge:
             return {"mode": self.mode}
         if op == "stop":
             return {"stopped": True}
+        if op == "say":
+            return {"said": args["text"]}
         raise ValueError(f"unknown op: {op}")
 
     async def close(self):
@@ -105,11 +108,31 @@ def test_http_rest_and_grok_tools_enforce_bearer_auth(monkeypatch):
     assert r.status_code == 200
     assert r.json()["stopped"] is True
 
+    r = client.post(
+        "/api/v1/say",
+        json={"text": "Finished opening Downloads."},
+        headers={**headers, "X-Freefall-Client": "Grok"},
+    )
+    assert r.status_code == 200
+    assert r.json()["said"] == "Finished opening Downloads."
+    assert bridge.calls[-1] == ("say", {"text": "Finished opening Downloads.", "_client": "Grok"})
+
+    r = client.get("/api/v1/audit", headers=headers)
+    assert r.status_code == 200
+    assert "clients" in r.json() and "events" in r.json()
+
     # OpenAI / xAI Grok tool-calling definitions & OpenAPI 3.1 spec.
     r = client.get("/api/v1/tools", headers=headers)
     assert r.status_code == 200
     tool_names = {t["function"]["name"] for t in r.json()["tools"]}
-    assert {"freefall_health", "freefall_observe", "freefall_run_task", "freefall_act", "freefall_stop"} <= tool_names
+    assert {
+        "freefall_health",
+        "freefall_observe",
+        "freefall_run_task",
+        "freefall_act",
+        "freefall_say",
+        "freefall_stop",
+    } <= tool_names
 
     r = client.get("/openapi.json", headers=headers)
     assert r.status_code == 200
@@ -155,25 +178,44 @@ def test_integrate_cursor_antigravity_hermes_preserves_existing_and_is_idempoten
     # Existing entries preserved in Cursor & Antigravity.
     c_data = json.loads(cursor_cfg.read_text(encoding="utf-8"))
     assert c_data["mcpServers"]["other"] == {"command": "/bin/other"}
-    assert c_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp"]}
+    assert c_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp", "--client", "Cursor"]}
 
     a_data = json.loads(ag_cfg.read_text(encoding="utf-8"))
     assert a_data["mcpServers"]["cbm"] == {"command": "/bin/cbm"}
-    assert a_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp"]}
+    assert a_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp", "--client", "Antigravity"]}
 
     ac_data = json.loads(ag_cli_cfg.read_text(encoding="utf-8"))
     assert ac_data["mcpServers"]["cbm"] == {"command": "/bin/cbm"}
-    assert ac_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp"]}
+    assert ac_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp", "--client", "Antigravity"]}
 
     # Existing Hermes config preserved + skill installed.
     h_text = hermes_cfg.read_text(encoding="utf-8")
     assert "command: /bin/cbm" in h_text
     assert f'command: "{bin_path}"' in h_text
+    assert '"Hermes"' in h_text
     assert (tmp_path / ".hermes" / "skills" / "freefall" / "SKILL.md").read_text(encoding="utf-8") == HERMES_SKILL_MD
 
     # Running a second time is completely idempotent (zero changes, no extra backups).
     res2 = apply_integrations(home=tmp_path, freefall_bin=bin_path)
     assert not any(v["changed"] for v in res2.values())
+
+
+def test_audit_log_tracks_multiple_clients(tmp_path: Path):
+    log_path = tmp_path / "audit.jsonl"
+    audit.record_event(client="Cursor", op="observe", detail="", ok=True, path=log_path)
+    audit.record_event(client="Hermes", op="act", detail="click 100 200", mode="drive", ok=True, path=log_path)
+    audit.record_event(client="Hermes", op="say", detail="Done", mode="drive", ok=True, path=log_path)
+    audit.record_event(client="Grok", op="run_task", detail="check inbox", mode="dry-run", ok=False, error="denied", path=log_path)
+
+    events = audit.recent_events(limit=10, path=log_path)
+    assert len(events) == 4
+    assert events[0]["client"] == "Grok"
+    assert events[0]["ok"] is False
+
+    summary = {row["client"]: row for row in audit.summarize_clients(path=log_path)}
+    assert summary["Hermes"]["calls"] == 2
+    assert summary["Cursor"]["calls"] == 1
+    assert summary["Grok"]["last_ok"] is False
 
 
 def test_render_snippets_mentions_cursor_antigravity_hermes_grok():

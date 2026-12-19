@@ -1768,6 +1768,12 @@ class Session:
             case "stop":
                 await self.stop()
                 return dict(stopped=True)
+            case "say":
+                text = str(args.get("text") or "").strip()
+                if not text:
+                    raise ValueError("say needs non-empty text")
+                await self.emit("computer.say", text=text[:500])
+                return dict(said=text[:500])
             case "run_task":
                 args.pop("user", None)
                 # The caller names where frames go only within what the user

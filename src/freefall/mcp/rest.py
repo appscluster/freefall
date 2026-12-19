@@ -12,6 +12,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from .. import audit
+
 OPENAI_GROK_TOOLS: list[dict] = [
     {
         "type": "function",
@@ -143,6 +145,21 @@ OPENAI_GROK_TOOLS: list[dict] = [
             "name": "freefall_stop",
             "description": "Immediately cancel the running task and any pending commands.",
             "parameters": {"type": "object", "properties": {}, "additionalProperties": False},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "freefall_say",
+            "description": "Speak a short completion report or status update aloud through the Freefall desktop app and display it in the Answer card.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "text": {"type": "string", "description": "Concise spoken report (up to 500 chars)."}
+                },
+                "required": ["text"],
+                "additionalProperties": False,
+            },
         },
     },
 ]
@@ -300,6 +317,32 @@ def openapi_spec(base_url: str = "http://127.0.0.1:8766") -> dict:
                     "responses": {"200": {"description": "Stopped"}},
                 }
             },
+            "/api/v1/say": {
+                "post": {
+                    "operationId": "freefall_say",
+                    "summary": "Speak a short status/completion report aloud via the desktop app",
+                    "requestBody": {
+                        "required": True,
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "properties": {"text": {"type": "string"}},
+                                    "required": ["text"],
+                                }
+                            }
+                        },
+                    },
+                    "responses": {"200": {"description": "Spoken report emitted"}},
+                }
+            },
+            "/api/v1/audit": {
+                "get": {
+                    "operationId": "freefall_audit",
+                    "summary": "List recent callers and actions recorded in the local Freefall audit log",
+                    "responses": {"200": {"description": "Recent callers and audit events"}},
+                }
+            },
             "/api/v1/tools": {
                 "get": {
                     "operationId": "freefall_tools_schema",
@@ -321,13 +364,18 @@ async def _read_json(request: Request) -> dict:
     return body
 
 
+def _caller_from_request(request: Request) -> str:
+    hdr = request.headers.get("x-freefall-client", "").strip()
+    return hdr[:64] if hdr else "HTTP API"
+
+
 def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Route]:
     async def health(_request: Request):
         return JSONResponse(await bridge.health())
 
-    async def observe(_request: Request):
+    async def observe(request: Request):
         try:
-            data = await bridge.call("observe")
+            data = await bridge.call("observe", _client=_caller_from_request(request))
             out = dict(data)
             if "jpeg" in out:
                 out["jpeg_base64"] = out.pop("jpeg")
@@ -353,6 +401,7 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
                 mode=body.get("mode"),
                 provider=body.get("provider"),
                 decider=body.get("decider"),
+                _client=_caller_from_request(request),
             )
             return JSONResponse(res)
         except Exception as exc:
@@ -374,7 +423,7 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
             lines = body.get("lines")
             if not isinstance(lines, list) or not lines or not all(isinstance(x, str) for x in lines):
                 raise ValueError("lines must be a non-empty list of strings")
-            return JSONResponse({"results": await bridge.call("act", lines=lines)})
+            return JSONResponse({"results": await bridge.call("act", lines=lines, _client=_caller_from_request(request))})
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -384,7 +433,9 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
             questions = body.get("questions")
             if not isinstance(questions, list) or not questions:
                 raise ValueError("questions must be a non-empty list")
-            return JSONResponse({"answers": await bridge.call("decide", questions=questions)})
+            return JSONResponse(
+                {"answers": await bridge.call("decide", questions=questions, _client=_caller_from_request(request))}
+            )
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
@@ -394,15 +445,39 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
             mode = body.get("mode")
             if mode not in ("dry-run", "background", "guide", "drive"):
                 raise ValueError("mode must be one of dry-run, background, guide, drive")
-            return JSONResponse(await bridge.call("set_mode", mode=mode))
+            return JSONResponse(await bridge.call("set_mode", mode=mode, _client=_caller_from_request(request)))
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 
-    async def stop(_request: Request):
+    async def stop(request: Request):
         try:
-            return JSONResponse(await bridge.call("stop"))
+            return JSONResponse(await bridge.call("stop", _client=_caller_from_request(request)))
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def say(request: Request):
+        try:
+            body = await _read_json(request)
+            text = body.get("text")
+            if not isinstance(text, str) or not text.strip():
+                raise ValueError("text is required and must be a non-empty string")
+            return JSONResponse(await bridge.call("say", text=text, _client=_caller_from_request(request)))
+        except Exception as exc:
+            return JSONResponse({"error": str(exc)}, status_code=400)
+
+    async def audit_log(request: Request):
+        try:
+            limit = int(request.query_params.get("limit", "40"))
+        except ValueError:
+            limit = 40
+        limit = max(1, min(limit, 200))
+        return JSONResponse(
+            {
+                "clients": audit.summarize_clients(limit=200),
+                "events": audit.recent_events(limit=limit),
+                "path": str(audit.audit_path()),
+            }
+        )
 
     async def tools_schema(_request: Request):
         return JSONResponse({"tools": OPENAI_GROK_TOOLS, "base_url": base_url})
@@ -420,6 +495,8 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
         Route("/api/v1/decide", decide, methods=["POST"]),
         Route("/api/v1/mode", set_mode, methods=["POST"]),
         Route("/api/v1/stop", stop, methods=["POST"]),
+        Route("/api/v1/say", say, methods=["POST"]),
+        Route("/api/v1/audit", audit_log, methods=["GET"]),
         Route("/api/v1/tools", tools_schema, methods=["GET"]),
         Route("/openapi.json", openapi, methods=["GET"]),
     ]

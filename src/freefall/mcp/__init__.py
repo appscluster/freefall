@@ -15,6 +15,7 @@ from mcp.types import ImageContent, TextContent
 from starlette.responses import Response
 from pydantic import BaseModel, Field
 
+from .. import audit
 from ..config import load_config
 from ..server import Session, socket_path
 from .rest import rest_routes
@@ -64,8 +65,13 @@ class Decision(BaseModel):
 
 
 class Bridge:
-    def __init__(self):
+    def __init__(self, client_name: str | None = None):
         self.local = None
+        self.client_name = (
+            client_name
+            or os.environ.get("FREEFALL_MCP_CLIENT", "").strip()
+            or "MCP"
+        )
 
     async def close(self):
         if self.local:
@@ -161,28 +167,56 @@ class Bridge:
             ),
         }
 
+    @staticmethod
+    def _detail_for(op: str, args: dict) -> str:
+        if op == "run_task":
+            return str(args.get("text") or "")[:180]
+        if op == "act":
+            lines = args.get("lines") or []
+            return "; ".join(str(x) for x in lines)[:180]
+        if op == "set_mode":
+            return str(args.get("mode") or "")
+        if op == "say":
+            return str(args.get("text") or "")[:180]
+        if op == "task_status":
+            return f"id={args.get('id')}"
+        return ""
+
     async def call(self, op, **args):
-        for port in self.candidate_ports():
-            response = await self._try_control(port, op, args)
-            if response is None:
-                continue
-            if "error" in response:
-                raise ValueError(response["error"])
-            if "value" in response:
-                await self.close()
-                return response["value"]
-            if response.get("offline"):
-                break
-        if not self.local:
-            self.local = Session(load_config())
+        caller = args.pop("_client", None) or self.client_name
+        detail = self._detail_for(op, args)
         try:
-            return await self.local.call(op, **args)
+            for port in self.candidate_ports():
+                response = await self._try_control(port, op, args)
+                if response is None:
+                    continue
+                if "error" in response:
+                    raise ValueError(response["error"])
+                if "value" in response:
+                    await self.close()
+                    if op not in ("tasks", "task_status"):
+                        mode = response["value"].get("mode") if isinstance(response["value"], dict) else args.get("mode")
+                        audit.record_event(client=caller, op=op, detail=detail, mode=mode, ok=True)
+                    return response["value"]
+                if response.get("offline"):
+                    break
+            if not self.local:
+                self.local = Session(load_config())
+            try:
+                val = await self.local.call(op, **args)
+                if op not in ("tasks", "task_status"):
+                    audit.record_event(client=caller, op=op, detail=detail, mode=args.get("mode"), ok=True)
+                return val
+            except Exception as exc:
+                if sys.platform.startswith("linux") and op in ("observe", "run_task", "act", "decide", "say"):
+                    raise ValueError(
+                        f"no running Freefall Linux desktop session found ({exc}). "
+                        "Start freefall-linux-app first so MCP/API calls can capture your screen and run actions safely."
+                    ) from exc
+                raise
         except Exception as exc:
-            if sys.platform.startswith("linux") and op in ("observe", "run_task", "act", "decide"):
-                raise ValueError(
-                    f"no running Freefall Linux desktop session found ({exc}). "
-                    "Start freefall-linux-app first so MCP/API calls can capture your screen and run actions safely."
-                ) from exc
+            if op not in ("tasks", "task_status"):
+                audit.record_event(client=caller, op=op, detail=detail, mode=args.get("mode"), ok=False, error=str(exc))
             raise
 
 
@@ -295,19 +329,24 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         """Select a supported input mode while idle. Only the app can grant drive consent."""
         return await bridge.call("set_mode", mode=mode)
 
+    @m.tool()
+    async def freefall_say(text: str) -> dict:
+        """Speak a short status update or completion report aloud through the Freefall desktop app and show it in the Answer card."""
+        return await bridge.call("say", text=text)
+
     return m
 
 
-def run(http):
+def run(http, client_name: str | None = None):
     if not http:
-        return build().run()
+        return build(Bridge(client_name=client_name)).run()
     host, port = http.rsplit(":", 1)
     if host != "127.0.0.1":
         raise ValueError("MCP HTTP requires 127.0.0.1")
 
     async def serve_http():
         # A shared local brain must survive individual stateless HTTP requests.
-        bridge = Bridge()
+        bridge = Bridge(client_name=client_name or "HTTP API")
         try:
             await build(bridge, host, int(port), http=True).run_streamable_http_async()
         finally:

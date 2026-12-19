@@ -36,6 +36,7 @@ Use the `freefall` MCP server (or `freefall call ...` CLI) to observe and act on
 - `freefall_decide(questions)` — ask predicate/choice/score questions about the screen without acting.
 - `freefall_set_mode(mode)` — switch mode while idle (`dry-run`, `background`, `guide`, `drive`).
 - `freefall_stop()` — immediately stop any running task and pending actions.
+- `freefall_say(text)` — speak a concise completion report aloud via Freefall's voice and show it in the Answer card.
 
 ## Recommended Workflow in Hermes
 - **Direct visual control (fastest & most reliable):** Call `freefall_observe()` (returns the saved 1920x1080 screenshot path), inspect it with `vision_analyze` to find exact pixel `(x, y)` coordinates, then execute clicks/typing/scrolling with `freefall_act(lines)`.
@@ -84,7 +85,13 @@ def _write_json_preserving_mode(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
-def install_json_mcp(path: Path, freefall_bin: str, *, server_name: str = "freefall") -> dict:
+def install_json_mcp(
+    path: Path,
+    freefall_bin: str,
+    *,
+    server_name: str = "freefall",
+    client_label: str | None = None,
+) -> dict:
     """Idempotently register `freefall mcp` in a JSON `mcpServers` config (Cursor, Antigravity)."""
     existing: dict = {}
     if path.exists():
@@ -96,7 +103,8 @@ def install_json_mcp(path: Path, freefall_bin: str, *, server_name: str = "freef
     servers = existing.setdefault("mcpServers", {})
     if not isinstance(servers, dict):
         raise ValueError(f"{path} has a non-object mcpServers field")
-    desired = {"command": freefall_bin, "args": ["mcp"]}
+    args = ["mcp", "--client", client_label] if client_label else ["mcp"]
+    desired = {"command": freefall_bin, "args": args}
     if servers.get(server_name) == desired:
         return {"path": str(path), "changed": False, "backup": None}
     backup = _backup_file(path)
@@ -105,13 +113,15 @@ def install_json_mcp(path: Path, freefall_bin: str, *, server_name: str = "freef
     return {"path": str(path), "changed": True, "backup": str(backup) if backup else None}
 
 
-def _upsert_hermes_yaml(raw: str, server_name: str, freefall_bin: str) -> tuple[str, bool]:
+def _upsert_hermes_yaml(raw: str, server_name: str, freefall_bin: str, client_label: str = "Hermes") -> tuple[str, bool]:
     """Insert or update `mcp_servers.<server_name>` in a YAML file with zero external deps."""
     entry_lines = [
         f"  {server_name}:",
         f'    command: "{freefall_bin}"',
         "    args:",
         '      - "mcp"',
+        '      - "--client"',
+        f'      - "{client_label}"',
         "    enabled: true",
     ]
     lines = raw.splitlines()
@@ -222,18 +232,26 @@ def apply_integrations(
     results: dict[str, dict] = {}
     for name in chosen:
         if name == "cursor":
-            results["cursor"] = install_json_mcp(home / ".cursor" / "mcp.json", bin_path)
+            results["cursor"] = install_json_mcp(
+                home / ".cursor" / "mcp.json", bin_path, client_label="Cursor"
+            )
         elif name == "antigravity":
             results["antigravity"] = install_json_mcp(
-                home / ".gemini" / "antigravity" / "mcp_config.json", bin_path
+                home / ".gemini" / "antigravity" / "mcp_config.json",
+                bin_path,
+                client_label="Antigravity",
             )
             if (home / ".gemini" / "config").exists() and "antigravity-cli" not in chosen:
                 results["antigravity-cli"] = install_json_mcp(
-                    home / ".gemini" / "config" / "mcp_config.json", bin_path
+                    home / ".gemini" / "config" / "mcp_config.json",
+                    bin_path,
+                    client_label="Antigravity",
                 )
         elif name == "antigravity-cli":
             results["antigravity-cli"] = install_json_mcp(
-                home / ".gemini" / "config" / "mcp_config.json", bin_path
+                home / ".gemini" / "config" / "mcp_config.json",
+                bin_path,
+                client_label="Antigravity",
             )
         elif name == "hermes":
             results["hermes"] = install_hermes(home, bin_path)
@@ -294,7 +312,8 @@ export FREEFALL_MCP_TOKEN="$(openssl rand -hex 32)"
 async def _run_call_async(args) -> int:
     from .mcp import Bridge
 
-    bridge = Bridge()
+    client_name = getattr(args, "client", None) or "CLI"
+    bridge = Bridge(client_name=client_name)
     try:
         op = args.call_op
         if op == "health":
@@ -318,6 +337,8 @@ async def _run_call_async(args) -> int:
             res = await bridge.call("set_mode", mode=args.mode)
         elif op == "stop":
             res = await bridge.call("stop")
+        elif op == "say":
+            res = await bridge.call("say", text=args.text)
         elif op == "act":
             res = {"results": await bridge.call("act", lines=list(args.lines))}
         elif op == "run":

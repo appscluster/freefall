@@ -444,17 +444,21 @@ Grok (xAI API) / OpenAI-compatible HTTP agents / custom scripts (`Authorization:
 - `GET http://127.0.0.1:8766/api/v1/tasks/{id}` — check task status, notes, and outcome
 - `POST http://127.0.0.1:8766/api/v1/act` — execute validated command lines (`{"lines": ["click 640 320"]}`)
 - `POST http://127.0.0.1:8766/api/v1/mode` / `POST http://127.0.0.1:8766/api/v1/stop` — switch mode or emergency stop
+- `POST http://127.0.0.1:8766/api/v1/say` — speak a short completion report aloud via Freefall's voice (`X-Freefall-Client: Grok` tags the caller)
+- `GET http://127.0.0.1:8766/api/v1/audit` — list who has used Freefall and their recent actions
 - `GET http://127.0.0.1:8766/api/v1/tools` — export xAI Grok / OpenAI function-calling `tools` JSON schema
 - `GET http://127.0.0.1:8766/openapi.json` — OpenAPI 3.1 spec
 
-Any shell-capable agent or script (`freefall call`):
+Any shell-capable agent or script (`freefall call` & `freefall audit`):
 
 ```bash
 freefall call health
 freefall call observe --save /tmp/screen.jpg
 freefall call run "Open Firefox and go to github.com" --wait
 freefall call act 'click 640 320' 'type "hello"'
+freefall call say "Finished checking your inbox."
 freefall call stop
+freefall audit                              # see who is using Freefall (Cursor, Antigravity, Hermes, Grok, Voice, Desktop)
 ```
 
 MCP Tools:
@@ -468,8 +472,11 @@ MCP Tools:
 | `freefall_act` | Send command lines, validated and passed through the safety gate |
 | `freefall_decide` | Ask the decision model typed questions about the current frame |
 | `freefall_point` | Hand one mouse step (`Click the "Apply" button`) to the optional pointer lane |
+| `freefall_say` | Speak a concise completion report aloud via Freefall's voice and show it in the Answer card |
 | `freefall_stop` | Stop the planner and cancel pending commands |
 | `freefall_set_mode` | Switch between `dry-run`, `background`, `drive` and `guide` while idle |
+
+**Tracking who is using Freefall.** Every caller (`Voice`, `Desktop`, `Cursor`, `Antigravity`, `Hermes`, `HTTP API` / `X-Freefall-Client`, `CLI`) is recorded locally in `~/.local/share/freefall/audit.jsonl` (`0600`, no secrets or images) and tagged on tasks in `~/.local/share/freefall/history.json`. Inspect live usage anytime in **History → Who's using**, via `freefall audit`, or via `GET /api/v1/audit`.
 
 Run `freefall-linux-app` (Linux) or `Freefall.app` (macOS) and the MCP/REST/CLI bridge automatically discovers the running brain (`8765`–`8775`) and drives the desktop through the same safety gate. With no app connected on macOS, it captures the screen itself and runs in dry-run only.
 

@@ -20,12 +20,18 @@ pub struct StepRecord {
     pub duration_ms: u64,
 }
 
+fn default_source() -> String {
+    "Desktop".into()
+}
+
 /// One completed or in-progress Freefall task, matching macOS `TaskRecord`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskRecord {
     pub id: String,
     pub title: String,
     pub mode: String,
+    #[serde(default = "default_source")]
+    pub source: String,
     pub started_ms: u64,
     pub duration_ms: u64,
     /// `"active"`, `"done"`, `"stopped"`, or `"failed"`.
@@ -39,10 +45,20 @@ pub struct TaskRecord {
 
 impl TaskRecord {
     pub fn new(id: impl Into<String>, title: impl Into<String>, mode: impl Into<String>) -> Self {
+        Self::with_source(id, title, mode, "Desktop")
+    }
+
+    pub fn with_source(
+        id: impl Into<String>,
+        title: impl Into<String>,
+        mode: impl Into<String>,
+        source: impl Into<String>,
+    ) -> Self {
         Self {
             id: id.into(),
             title: title.into(),
             mode: mode.into(),
+            source: source.into(),
             started_ms: now_epoch_ms(),
             duration_ms: 0,
             state: "active".into(),

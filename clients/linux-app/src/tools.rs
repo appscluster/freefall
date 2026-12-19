@@ -293,6 +293,150 @@ pub fn write_readiness(
     report
 }
 
+/// Default path for the caller audit log (`$XDG_DATA_HOME/freefall/audit.jsonl`).
+pub fn audit_path() -> Option<PathBuf> {
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.trim().is_empty()
+    {
+        return Some(PathBuf::from(xdg).join("freefall/audit.jsonl"));
+    }
+    std::env::var("HOME")
+        .ok()
+        .filter(|h| !h.trim().is_empty())
+        .map(|h| PathBuf::from(h).join(".local/share/freefall/audit.jsonl"))
+}
+
+/// Append a local Voice or Desktop event into `audit.jsonl` (0600 permissions)
+/// so every caller (local and external) appears in one unified log.
+pub fn append_audit_event(client: &str, op: &str, mode: &str, detail: &str, ok: bool) {
+    use std::io::Write;
+    let Some(path) = audit_path() else { return };
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let time_str = Command::new("date")
+        .arg("+%Y-%m-%d %H:%M:%S")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8(o.stdout).ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_else(|| secs.to_string());
+    let entry = serde_json::json!({
+        "ts": secs,
+        "time": time_str,
+        "client": client,
+        "op": op,
+        "mode": mode,
+        "detail": detail.chars().take(220).collect::<String>(),
+        "ok": ok,
+    });
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+        let _ = writeln!(f, "{entry}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+/// Return the most recent external caller seen in `audit.jsonl` within the last
+/// `window_secs` seconds (used to attribute remote MCP/REST actions to Cursor,
+/// Antigravity, Hermes, HTTP API, or CLI).
+pub fn recent_external_client(window_secs: f64) -> Option<String> {
+    let path = audit_path()?;
+    let raw = std::fs::read_to_string(&path).ok()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs_f64())
+        .unwrap_or(0.0);
+    for line in raw.lines().rev().take(20) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let ts = v.get("ts").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        if now - ts > window_secs {
+            break;
+        }
+        let client = v.get("client").and_then(|x| x.as_str()).unwrap_or("").trim();
+        let op = v.get("op").and_then(|x| x.as_str()).unwrap_or("");
+        if !client.is_empty()
+            && !matches!(client, "Voice" | "Desktop")
+            && matches!(op, "run_task" | "act" | "say" | "set_mode" | "observe")
+        {
+            return Some(client.to_string());
+        }
+    }
+    None
+}
+
+/// Read summarized callers and latest 25 audit events as JSON for the GTK UI.
+pub fn read_audit_json() -> Option<String> {
+    let path = audit_path()?;
+    let raw = std::fs::read_to_string(&path).unwrap_or_default();
+    let mut events: Vec<serde_json::Value> = Vec::new();
+    let mut clients: std::collections::BTreeMap<String, (u64, f64, String, String, String)> =
+        std::collections::BTreeMap::new();
+    for line in raw.lines().rev().take(200) {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let client = v
+            .get("client")
+            .and_then(|x| x.as_str())
+            .unwrap_or("unknown")
+            .to_string();
+        let ts = v.get("ts").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let time_s = v.get("time").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let op = v.get("op").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let detail = v.get("detail").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        clients
+            .entry(client)
+            .and_modify(|slot| slot.0 += 1)
+            .or_insert((1, ts, time_s, op, detail));
+        if events.len() < 25 {
+            events.push(v);
+        }
+    }
+    let mut client_rows: Vec<serde_json::Value> = clients
+        .into_iter()
+        .map(|(name, (calls, ts, time_s, op, detail))| {
+            serde_json::json!({
+                "client": name,
+                "calls": calls,
+                "last_ts": ts,
+                "last_time": time_s,
+                "last_op": op,
+                "last_detail": detail,
+            })
+        })
+        .collect();
+    client_rows.sort_by(|a, b| {
+        let ta = a.get("last_ts").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        let tb = b.get("last_ts").and_then(|x| x.as_f64()).unwrap_or(0.0);
+        tb.partial_cmp(&ta).unwrap_or(std::cmp::Ordering::Equal)
+    });
+    Some(
+        serde_json::json!({
+            "path": path.display().to_string(),
+            "clients": client_rows,
+            "events": events,
+        })
+        .to_string(),
+    )
+}
+
 /// Build a redacted diagnostic report for Settings > About (never includes API keys).
 pub fn diagnostic_report(settings: &AppSettings, conn_status: &str, brain_url: &str) -> String {
     let display = std::env::var("XDG_SESSION_TYPE").unwrap_or_else(|_| "unknown".into());

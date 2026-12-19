@@ -60,6 +60,8 @@ pub struct AppSettings {
     pub allow_drive: bool,
     #[serde(default)]
     pub speak_replies: bool,
+    #[serde(default = "default_true")]
+    pub speak_on_voice: bool,
     pub ptt_shortcut: String,
     pub disclosure_accepted: bool,
     pub onboarding_done: bool,
@@ -94,6 +96,7 @@ impl Default for AppSettings {
             private_app: None,
             allow_drive: false,
             speak_replies: false,
+            speak_on_voice: true,
             ptt_shortcut: "Ctrl+Space".into(),
             disclosure_accepted: false,
             onboarding_done: false,

@@ -22,6 +22,39 @@ use crate::tools::{self, SpeechJobResult};
 use crate::tray::{TrayAction, TrayState};
 use crate::{InteractiveContext, LocalSpeaker, is_local_vision_provider, start_global_ptt_monitor};
 
+fn build_spoken_report(task: Option<&TaskRecord>, landed: bool, interrupted: bool, note: Option<&str>) -> String {
+    if interrupted {
+        return "Paused because you moved the mouse or pressed a key.".into();
+    }
+    if let Some(n) = note.map(str::trim).filter(|s| !s.is_empty()) {
+        return if landed {
+            format!("Done. {n}")
+        } else {
+            n.to_string()
+        };
+    }
+    if let Some(t) = task {
+        if let Some(last_note) = t.notes.last().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+            return last_note.to_string();
+        }
+        let done_steps: Vec<&str> = t
+            .steps
+            .iter()
+            .filter(|s| s.status == "done" && !s.text.starts_with("Heard "))
+            .map(|s| s.text.as_str())
+            .collect();
+        if landed {
+            return match done_steps.len() {
+                0 => format!("Done with {}.", t.title),
+                1 => format!("Done. {}.", done_steps[0]),
+                n => format!("Done. Completed {} steps, finishing with {}.", n, done_steps[n - 1]),
+            };
+        }
+        return format!("Stopped {}.", t.title);
+    }
+    if landed { "Done.".into() } else { "Stopped.".into() }
+}
+
 fn build_sending_text(provider: &str, private_app: Option<&str>) -> String {
     let target = provider_display_name(Some(provider));
     match private_app {
@@ -105,12 +138,16 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut answer_note: Option<String> = None;
     let mut current_task: Option<TaskRecord> = None;
     let mut mcp_act_seq: u64 = 0;
+    let mut task_was_voice = false;
+    let mut task_spoke_reply = false;
+    let mut pending_local_source: Option<&'static str> = None;
     let mut feedback: Option<String> = None;
     let mut feedback_is_error = false;
     let mut speech_status: Vec<(String, String)> = tools::fetch_speech_model_status();
     let mut speech_job: Option<std::sync::mpsc::Receiver<SpeechJobResult>> = None;
     let mut running_apps: Vec<String> = tools::list_running_apps();
     let mut app_notes_json: Option<String> = tools::run_app_notes("list", "", "");
+    let mut audit_json: Option<String> = tools::read_audit_json();
 
     // Start persistent WebSocket session immediately!
     let initial_params = make_session_params(&brain_url, &owner_token, &ctrl, args.fake, args.yes, &settings, &memory);
@@ -136,7 +173,8 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                    feedback_is_error: bool,
                    speech_status: &[(String, String)],
                    running_apps: &[String],
-                   app_notes_json: Option<&str>| {
+                   app_notes_json: Option<&str>,
+                   audit_json: Option<&str>| {
         let sending_text = build_sending_text(&settings.provider, ctrl.private_app.as_deref());
         gtk.send_state(&UiSnapshot {
             view,
@@ -160,6 +198,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             speech_status,
             running_apps,
             app_notes_json,
+            audit_json,
         });
     };
 
@@ -185,6 +224,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
         &speech_status,
         &running_apps,
         app_notes_json.as_deref(),
+        audit_json.as_deref(),
     );
 
     loop {
@@ -240,7 +280,15 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                             view = "onboarding";
                         } else {
                             ctrl.status = AppStatus::Thinking;
-                            current_task = Some(TaskRecord::new("voice", "Transcribing voice…", ctrl.mode.as_str()));
+                            task_was_voice = true;
+                            task_spoke_reply = false;
+                            pending_local_source = Some("Voice");
+                            current_task = Some(TaskRecord::with_source(
+                                "voice",
+                                "Transcribing voice…",
+                                ctrl.mode.as_str(),
+                                "Voice",
+                            ));
                             session.send(SessionCommand::VoiceUtterance { samples });
                         }
                     }
@@ -379,14 +427,27 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 }
                 SessionEvent::TaskStarted { id, title, mode } => {
                     ctrl.status = AppStatus::Thinking;
+                    task_spoke_reply = false;
                     if let Some(cur) = current_task.as_mut()
                         && cur.id == "voice"
                     {
                         cur.id = id;
                         cur.title = title.clone();
+                        cur.source = "Voice".into();
+                        task_was_voice = true;
+                        pending_local_source = None;
+                        tools::append_audit_event("Voice", "voice_task", mode.as_str(), &title, true);
                     } else {
-                        current_task = Some(TaskRecord::new(id, title.clone(), mode.as_str()));
+                        let source = if let Some(local) = pending_local_source.take() {
+                            task_was_voice = local == "Voice";
+                            local.to_string()
+                        } else {
+                            task_was_voice = false;
+                            tools::recent_external_client(15.0).unwrap_or_else(|| "External".into())
+                        };
+                        current_task = Some(TaskRecord::with_source(id, title.clone(), mode.as_str(), source));
                     }
+                    audit_json = tools::read_audit_json();
                     answer = None;
                     answer_is_problem = false;
                     answer_note = None;
@@ -407,11 +468,15 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     ctrl.mark_working(&text);
                     if current_task.is_none() {
                         mcp_act_seq += 1;
-                        current_task = Some(TaskRecord::new(
+                        let source = tools::recent_external_client(15.0).unwrap_or_else(|| "External".into());
+                        current_task = Some(TaskRecord::with_source(
                             format!("mcp_act_{mcp_act_seq}"),
-                            format!("External action: {text}"),
+                            format!("{source}: {text}"),
                             ctrl.mode.as_str(),
+                            source,
                         ));
+                        task_was_voice = false;
+                        task_spoke_reply = false;
                         feedback = None;
                         feedback_is_error = false;
                     }
@@ -454,6 +519,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         if let Some(p) = &history_path {
                             let _ = history.save(p);
                         }
+                        audit_json = tools::read_audit_json();
                         if ok {
                             ctrl.status = AppStatus::Idle;
                         } else if interrupted {
@@ -464,8 +530,13 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     }
                 }
                 SessionEvent::Said { text } => {
-                    if settings.speak_replies {
+                    let external_say = current_task.is_none();
+                    if settings.speak_replies
+                        || (settings.speak_on_voice && task_was_voice)
+                        || external_say
+                    {
                         speaker.speak_with_rate(&text, settings.voice_rate);
+                        task_spoke_reply = true;
                     }
                     answer = Some(text.clone());
                     answer_is_problem = false;
@@ -473,6 +544,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     if let Some(t) = current_task.as_mut() {
                         t.notes.push(text);
                     }
+                    audit_json = tools::read_audit_json();
                 }
                 SessionEvent::TaskFinished {
                     landed,
@@ -480,13 +552,23 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     note,
                     interrupted,
                 } => {
-                    if let Some(mut task) = current_task.take() {
+                    let finished_task = current_task.take();
+                    let should_speak = (settings.speak_replies || (settings.speak_on_voice && task_was_voice))
+                        && !task_spoke_reply;
+                    if should_speak {
+                        let spoken = build_spoken_report(finished_task.as_ref(), landed, interrupted, note.as_deref());
+                        speaker.speak_with_rate(&spoken, settings.voice_rate);
+                    }
+                    task_was_voice = false;
+                    task_spoke_reply = false;
+                    if let Some(mut task) = finished_task {
                         task.finish(landed, &state, note.clone());
                         history.record(task);
                         if let Some(p) = &history_path {
                             let _ = history.save(p);
                         }
                     }
+                    audit_json = tools::read_audit_json();
                     if landed {
                         ctrl.mark_done(note.unwrap_or_else(|| "Done".into()));
                         feedback = None;
@@ -621,7 +703,15 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                             view = "onboarding";
                         } else {
                             ctrl.status = AppStatus::Thinking;
-                            current_task = Some(TaskRecord::new("voice", "Transcribing voice…", ctrl.mode.as_str()));
+                            task_was_voice = true;
+                            task_spoke_reply = false;
+                            pending_local_source = Some("Voice");
+                            current_task = Some(TaskRecord::with_source(
+                                "voice",
+                                "Transcribing voice…",
+                                ctrl.mode.as_str(),
+                                "Voice",
+                            ));
                             session.send(SessionCommand::VoiceUtterance { samples });
                         }
                     } else if current_task.is_some() {
@@ -757,6 +847,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     private_app,
                     allow_drive,
                     speak_replies,
+                    speak_on_voice,
                     show_buddy,
                     follow_cursor,
                     drawing_on,
@@ -787,6 +878,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     settings.private_app = (!priv_trim.is_empty()).then_some(priv_trim);
                     settings.allow_drive = allow_drive;
                     settings.speak_replies = speak_replies;
+                    if let Some(v) = speak_on_voice {
+                        settings.speak_on_voice = v;
+                    }
                     if let Some(v) = show_buddy {
                         settings.show_buddy = v;
                     }
@@ -937,6 +1031,11 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         feedback = None;
                         feedback_is_error = false;
                         ctrl.status = AppStatus::Thinking;
+                        task_was_voice = false;
+                        task_spoke_reply = false;
+                        pending_local_source = Some("Desktop");
+                        tools::append_audit_event("Desktop", "ask", ctrl.mode.as_str(), &prompt, true);
+                        audit_json = tools::read_audit_json();
                         session.send(SessionCommand::Ask { text: prompt, replay });
                     }
                 }
@@ -998,6 +1097,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 &speech_status,
                 &running_apps,
                 app_notes_json.as_deref(),
+                audit_json.as_deref(),
             );
         }
 
