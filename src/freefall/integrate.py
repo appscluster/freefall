@@ -210,6 +210,7 @@ def apply_integrations(
     all_targets = {
         "cursor": home / ".cursor",
         "antigravity": home / ".gemini" / "antigravity",
+        "antigravity-cli": home / ".gemini" / "config",
         "hermes": home / ".hermes",
     }
     chosen = targets or [name for name, root in all_targets.items() if root.exists()]
@@ -221,10 +222,20 @@ def apply_integrations(
             results["antigravity"] = install_json_mcp(
                 home / ".gemini" / "antigravity" / "mcp_config.json", bin_path
             )
+            if (home / ".gemini" / "config").exists() and "antigravity-cli" not in chosen:
+                results["antigravity-cli"] = install_json_mcp(
+                    home / ".gemini" / "config" / "mcp_config.json", bin_path
+                )
+        elif name == "antigravity-cli":
+            results["antigravity-cli"] = install_json_mcp(
+                home / ".gemini" / "config" / "mcp_config.json", bin_path
+            )
         elif name == "hermes":
             results["hermes"] = install_hermes(home, bin_path)
         else:
-            raise ValueError(f"unknown integration target: {name} (expected cursor, antigravity, hermes)")
+            raise ValueError(
+                f"unknown integration target: {name} (expected cursor, antigravity, antigravity-cli, hermes)"
+            )
     return results
 
 
@@ -232,7 +243,7 @@ def render_snippets(freefall_bin: str | None = None) -> str:
     bin_path = freefall_bin or resolve_freefall_bin()
     return f"""# Freefall External Tool Integrations
 
-## 1. Cursor (~/.cursor/mcp.json) & Antigravity (~/.gemini/antigravity/mcp_config.json)
+## 1. Cursor (~/.cursor/mcp.json) & Antigravity (~/.gemini/antigravity/mcp_config.json & ~/.gemini/config/mcp_config.json)
 {{
   "mcpServers": {{
     "freefall": {{

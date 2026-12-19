@@ -1664,7 +1664,7 @@ def build_parser() -> argparse.ArgumentParser:
     integ.add_argument(
         "--target",
         action="append",
-        choices=["cursor", "antigravity", "hermes"],
+        choices=["cursor", "antigravity", "antigravity-cli", "hermes"],
         help="limit --apply to specific tool(s) (repeatable)",
     )
     integ.add_argument("--print", dest="print_snippets", action="store_true", help="print config & Grok/REST snippets")

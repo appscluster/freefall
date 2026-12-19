@@ -136,6 +136,10 @@ def test_integrate_cursor_antigravity_hermes_preserves_existing_and_is_idempoten
     ag_cfg.parent.mkdir(parents=True)
     ag_cfg.write_text(json.dumps({"mcpServers": {"cbm": {"command": "/bin/cbm"}}}), encoding="utf-8")
 
+    ag_cli_cfg = tmp_path / ".gemini" / "config" / "mcp_config.json"
+    ag_cli_cfg.parent.mkdir(parents=True)
+    ag_cli_cfg.write_text(json.dumps({"mcpServers": {"cbm": {"command": "/bin/cbm"}}}), encoding="utf-8")
+
     hermes_cfg = tmp_path / ".hermes" / "config.yaml"
     hermes_cfg.parent.mkdir(parents=True)
     hermes_cfg.write_text(
@@ -145,7 +149,7 @@ def test_integrate_cursor_antigravity_hermes_preserves_existing_and_is_idempoten
 
     bin_path = "/opt/freefall/.venv/bin/freefall"
     res1 = apply_integrations(home=tmp_path, freefall_bin=bin_path)
-    assert set(res1.keys()) == {"cursor", "antigravity", "hermes"}
+    assert set(res1.keys()) == {"cursor", "antigravity", "antigravity-cli", "hermes"}
     assert all(v["changed"] for v in res1.values())
 
     # Existing entries preserved in Cursor & Antigravity.
@@ -156,6 +160,10 @@ def test_integrate_cursor_antigravity_hermes_preserves_existing_and_is_idempoten
     a_data = json.loads(ag_cfg.read_text(encoding="utf-8"))
     assert a_data["mcpServers"]["cbm"] == {"command": "/bin/cbm"}
     assert a_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp"]}
+
+    ac_data = json.loads(ag_cli_cfg.read_text(encoding="utf-8"))
+    assert ac_data["mcpServers"]["cbm"] == {"command": "/bin/cbm"}
+    assert ac_data["mcpServers"]["freefall"] == {"command": bin_path, "args": ["mcp"]}
 
     # Existing Hermes config preserved + skill installed.
     h_text = hermes_cfg.read_text(encoding="utf-8")
