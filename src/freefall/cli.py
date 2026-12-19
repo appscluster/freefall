@@ -1656,6 +1656,7 @@ def build_parser() -> argparse.ArgumentParser:
     c_act.add_argument("lines", nargs="+", help="one or more Freefall command lines")
     c_mode = csub.add_parser("mode", help="switch input mode while idle")
     c_mode.add_argument("mode", choices=["dry-run", "background", "guide", "drive"])
+    c_mode.add_argument("--app", dest="target_app", help="optional target app name for background mode")
     csub.add_parser("stop", help="stop the current task and pending commands")
     c_say = csub.add_parser("say", help="speak a short status/completion report aloud via the desktop app")
     c_say.add_argument("text", help="text to speak")

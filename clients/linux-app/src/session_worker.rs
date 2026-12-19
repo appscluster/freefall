@@ -70,6 +70,10 @@ pub enum SessionEvent {
         stt: Option<String>,
     },
     Label(String),
+    ModeSynced {
+        mode: Mode,
+        target_app: Option<String>,
+    },
     TaskStarted {
         id: String,
         title: String,
@@ -261,10 +265,7 @@ fn connect_session(
     cfg.live_capable = true;
     cfg.voice_out_capable = params.speak;
     cfg.draw_capable = params.drawing_on;
-    cfg.supported_modes = vec![Mode::DryRun, Mode::Guide];
-    if params.private_app.is_some() {
-        cfg.supported_modes.push(Mode::Background);
-    }
+    cfg.supported_modes = vec![Mode::DryRun, Mode::Background, Mode::Guide];
     if params.drive_consent {
         cfg.supported_modes.push(Mode::Drive);
     }
@@ -655,8 +656,16 @@ fn session_thread(
                         });
                     }
 
-                    // Handle task / live / error lifecycle events.
+                    // Handle task / mode / live / error lifecycle events.
                     match ev {
+                        Some(BrainEvent::Label(lbl)) => {
+                            if let Some(m) = lbl.mode {
+                                let _ = ev_tx.send(SessionEvent::ModeSynced {
+                                    mode: m,
+                                    target_app: lbl.target_app,
+                                });
+                            }
+                        }
                         Some(BrainEvent::TaskUpdated(t)) => {
                             if t.state == "active" && !t.title.trim().is_empty() {
                                 c.task_active = true;

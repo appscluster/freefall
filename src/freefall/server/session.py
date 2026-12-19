@@ -1761,10 +1761,24 @@ class Session:
             case "set_mode":
                 self.idle()
                 self.validate_mode(args["mode"])
+                if "target_app" in args and args["target_app"] is not None:
+                    raw_app = str(args["target_app"]).strip()
+                    if len(raw_app) > 256 or not raw_app.isprintable():
+                        raise ValueError("invalid target_app")
+                    self.target_app = raw_app or None
                 self.mode = args["mode"]
                 if self.status == "Paused":
-                    await self.label("Listening")
-                return dict(mode=self.mode)
+                    self.status = "Listening"
+                await self.emit(
+                    "computer.label.updated",
+                    label=self.status,
+                    mode=self.mode,
+                    target_app=self.target_app,
+                )
+                out = {"mode": self.mode}
+                if self.target_app:
+                    out["target_app"] = self.target_app
+                return out
             case "stop":
                 await self.stop()
                 return dict(stopped=True)

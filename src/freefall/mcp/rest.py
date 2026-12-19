@@ -128,11 +128,12 @@ OPENAI_GROK_TOOLS: list[dict] = [
         "type": "function",
         "function": {
             "name": "freefall_set_mode",
-            "description": "Switch the active Freefall input mode while idle ('dry-run', 'background', 'guide', or 'drive'). Drive requires explicit consent in the desktop app.",
+            "description": "Switch the active Freefall input mode while idle ('dry-run', 'background', 'guide', or 'drive'). Optionally pass target_app for background mode.",
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "mode": {"type": "string", "enum": ["dry-run", "background", "guide", "drive"]}
+                    "mode": {"type": "string", "enum": ["dry-run", "background", "guide", "drive"]},
+                    "target_app": {"type": "string", "description": "Optional target app name (e.g. 'Google Chrome') for background mode."},
                 },
                 "required": ["mode"],
                 "additionalProperties": False,
@@ -445,7 +446,10 @@ def rest_routes(bridge, *, base_url: str = "http://127.0.0.1:8766") -> list[Rout
             mode = body.get("mode")
             if mode not in ("dry-run", "background", "guide", "drive"):
                 raise ValueError("mode must be one of dry-run, background, guide, drive")
-            return JSONResponse(await bridge.call("set_mode", mode=mode, _client=_caller_from_request(request)))
+            kwargs = {"mode": mode, "_client": _caller_from_request(request)}
+            if "target_app" in body and body["target_app"] is not None:
+                kwargs["target_app"] = str(body["target_app"])
+            return JSONResponse(await bridge.call("set_mode", **kwargs))
         except Exception as exc:
             return JSONResponse({"error": str(exc)}, status_code=400)
 

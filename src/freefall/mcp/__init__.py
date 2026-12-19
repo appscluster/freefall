@@ -325,9 +325,12 @@ def build(bridge=None, host="127.0.0.1", port=8766, *, http=False):
         return await bridge.call("stop")
 
     @m.tool()
-    async def freefall_set_mode(mode: Mode) -> dict:
-        """Select a supported input mode while idle. Only the app can grant drive consent."""
-        return await bridge.call("set_mode", mode=mode)
+    async def freefall_set_mode(mode: Mode, target_app: str | None = None) -> dict:
+        """Switch between dry-run, background, guide, and drive while idle. Pass target_app (e.g. 'Google Chrome') when switching to background mode. Drive requires Allow Drive mode enabled in Freefall."""
+        kwargs = {"mode": mode}
+        if target_app is not None:
+            kwargs["target_app"] = target_app
+        return await bridge.call("set_mode", **kwargs)
 
     @m.tool()
     async def freefall_say(text: str) -> dict:

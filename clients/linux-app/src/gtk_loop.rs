@@ -425,6 +425,24 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         _ => {}
                     }
                 }
+                SessionEvent::ModeSynced { mode, target_app } => {
+                    ctrl.mode = mode;
+                    let app_changed = target_app.is_some() && target_app != ctrl.private_app;
+                    if app_changed {
+                        ctrl.private_app = target_app;
+                        let params = make_session_params(
+                            &brain_url,
+                            &owner_token,
+                            &ctrl,
+                            args.fake,
+                            args.yes,
+                            &settings,
+                            &memory,
+                        );
+                        session.send(SessionCommand::Reconnect(params));
+                    }
+                    audit_json = tools::read_audit_json();
+                }
                 SessionEvent::TaskStarted { id, title, mode } => {
                     ctrl.status = AppStatus::Thinking;
                     task_spoke_reply = false;

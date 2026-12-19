@@ -334,7 +334,10 @@ async def _run_call_async(args) -> int:
         elif op == "status":
             res = await bridge.call("task_status", id=int(args.task_id))
         elif op == "mode":
-            res = await bridge.call("set_mode", mode=args.mode)
+            kwargs = {"mode": args.mode}
+            if getattr(args, "target_app", None) is not None:
+                kwargs["target_app"] = args.target_app
+            res = await bridge.call("set_mode", **kwargs)
         elif op == "stop":
             res = await bridge.call("stop")
         elif op == "say":
