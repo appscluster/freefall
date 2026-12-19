@@ -1570,14 +1570,19 @@ class FreefallWindow(Gtk.Window):
     def _show_confirm(self, msg: dict) -> None:
         self._confirm_id = msg.get("confirm_id", "")
         summary = msg.get("summary", "Confirm action")
-        timeout_s = float(msg.get("timeout_s", 5.0))
+        timeout_s = float(msg.get("timeout_s", 30.0))
         now = time.monotonic()
-        self._confirm_deadline = now + max(1.0, timeout_s)
+        self._confirm_deadline = now + max(5.0, timeout_s)
         self._confirm_arm_at = now + 0.25
         self.confirm_summary.set_text(summary)
         self.confirm_allow_btn.set_sensitive(False)
         show_hidden_box(self.confirm_wrap)
-        self.present()
+        # Force the confirmation window above fullscreen/focused apps on X11/Wayland
+        self.set_keep_above(True)
+        self.set_urgency_hint(True)
+        self.show()
+        self.deiconify()
+        self.present_with_time(Gdk.CURRENT_TIME)
         if self._confirm_timer_id is not None:
             GLib.source_remove(self._confirm_timer_id)
         self._confirm_timer_id = GLib.timeout_add(100, self._tick_confirm)
@@ -1605,6 +1610,8 @@ class FreefallWindow(Gtk.Window):
             GLib.source_remove(self._confirm_timer_id)
             self._confirm_timer_id = None
         self.confirm_wrap.hide()
+        self.set_keep_above(False)
+        self.set_urgency_hint(False)
         send_event({"type": "confirm_reply", "confirm_id": cid, "approved": approved})
 
     def _tick_elapsed(self) -> bool:
@@ -2824,7 +2831,7 @@ class SettingsWindow(Gtk.Window):
         cd_lbl.set_xalign(0.0)
         cd_lbl.get_style_context().add_class("ff-label")
         cd_row.pack_start(cd_lbl, True, True, 0)
-        self.countdown_spin = Gtk.SpinButton.new_with_range(1, 10, 1)
+        self.countdown_spin = Gtk.SpinButton.new_with_range(5, 60, 5)
         cd_row.pack_end(self.countdown_spin, False, False, 0)
         sec.pack_start(cd_row, False, False, 0)
 
@@ -3112,7 +3119,7 @@ class SettingsWindow(Gtk.Window):
             self.sw_drive.set_active(bool(msg.get("drive_consent", False)))
             self.sw_confirm.set_active(bool(msg.get("confirm_risky", True)))
             self.sw_memory.set_active(bool(msg.get("memory_enabled", False)))
-            self.countdown_spin.set_value(int(msg.get("countdown_s", 5)))
+            self.countdown_spin.set_value(int(msg.get("countdown_s", 30)))
             self.rate_scale.set_value(int(msg.get("voice_rate", 50)))
 
             provider = msg.get("provider", "fake:demo")

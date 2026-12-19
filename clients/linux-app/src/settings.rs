@@ -34,7 +34,7 @@ fn default_true() -> bool {
 }
 
 fn default_countdown() -> u8 {
-    5
+    30
 }
 
 fn default_voice_language() -> String {
@@ -105,7 +105,7 @@ impl Default for AppSettings {
             drawing_on: true,
             memory_enabled: false,
             confirm_risky: true,
-            countdown_s: 5,
+            countdown_s: 30,
             voice_language: "auto".into(),
             voice_rate: 50,
             pointer_tolerance: "standard".into(),

@@ -324,10 +324,17 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             }
         }
 
-        // 2. Confirmations from brain (rendered natively inside GTK3 popover).
+        // 2. Confirmations from brain (rendered natively on top of all windows).
         while let Ok(mut pending) = confirm_rx.try_recv() {
-            ConfirmPillState::apply_countdown_cap(&mut pending, settings.countdown_s);
+            let cap = settings.countdown_s.max(15);
+            ConfirmPillState::apply_countdown_cap(&mut pending, cap);
             ctrl.status = AppStatus::Paused(pending.summary.clone());
+            if settings.speak_replies || (settings.speak_on_voice && task_was_voice) {
+                speaker.speak_with_rate(
+                    &format!("Confirmation needed: {}", pending.summary),
+                    settings.voice_rate,
+                );
+            }
             gtk.send_confirm(&pending);
             confirm_pill.show(pending);
             dirty = true;
@@ -914,7 +921,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         settings.confirm_risky = v;
                     }
                     if let Some(v) = countdown_s {
-                        settings.countdown_s = v.clamp(1, 10);
+                        settings.countdown_s = v.clamp(5, 60);
                     }
                     if let Some(v) = voice_language
                         && !v.trim().is_empty()
