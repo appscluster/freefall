@@ -2533,6 +2533,7 @@ class SettingsWindow(Gtk.Window):
         self._updating = False
         self._presets: list[tuple[str, str]] = []
         self._stt_presets: list[tuple[str, str]] = []
+        self._voice_presets: list[tuple[str, str]] = []
         self._state: dict = {}
         self._nav_buttons: dict[str, Gtk.Button] = {}
         self._active_pane = "general"
@@ -2763,8 +2764,15 @@ class SettingsWindow(Gtk.Window):
         self.sw_speak = self._toggle_row(
             sp_sec,
             "Always speak replies aloud (typed & external agents)",
-            "Reads all Freefall answers and completion summaries locally (spd-say). Esc or Talk stops immediately.",
+            "Reads Freefall answers and completion summaries locally using Kokoro neural TTS (falls back to system voice). Esc or Talk stops immediately.",
         )
+        v_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        vl = Gtk.Label(label="Reply voice")
+        vl.get_style_context().add_class("ff-label")
+        v_row.pack_start(vl, False, False, 0)
+        self.voice_combo = Gtk.ComboBoxText()
+        v_row.pack_end(self.voice_combo, True, True, 0)
+        sp_sec.pack_start(v_row, False, False, 0)
         rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         rl = Gtk.Label(label="Speech rate")
         rl.get_style_context().add_class("ff-label")
@@ -2775,7 +2783,7 @@ class SettingsWindow(Gtk.Window):
         rate_row.pack_start(self.rate_scale, True, True, 0)
         test_btn = Gtk.Button(label="Play test reply")
         test_btn.get_style_context().add_class("ff-secondary-btn")
-        test_btn.connect("clicked", lambda _b: send_event({"type": "test_speak"}))
+        test_btn.connect("clicked", self._on_test_speak)
         set_pointer_cursor(test_btn)
         rate_row.pack_end(test_btn, False, False, 0)
         sp_sec.pack_start(rate_row, False, False, 0)
@@ -3066,6 +3074,21 @@ class SettingsWindow(Gtk.Window):
         cb.store()
         self.diag_note.set_text("Copied to clipboard")
 
+    def _selected_voice_name(self) -> str:
+        vi = self.voice_combo.get_active()
+        if 0 <= vi < len(self._voice_presets):
+            return self._voice_presets[vi][1]
+        return str(self._state.get("voice_name") or "bm_george")
+
+    def _on_test_speak(self, _b: Gtk.Button) -> None:
+        send_event(
+            {
+                "type": "test_speak",
+                "voice": self._selected_voice_name(),
+                "rate": int(self.rate_scale.get_value()),
+            }
+        )
+
     def _on_save(self, _b: Gtk.Button) -> None:
         provider = self.model_entry.get_text().strip()
         stt_idx = self.stt_combo.get_active()
@@ -3097,6 +3120,7 @@ class SettingsWindow(Gtk.Window):
                 "confirm_risky": self.sw_confirm.get_active(),
                 "countdown_s": int(self.countdown_spin.get_value()),
                 "voice_language": lang,
+                "voice_name": self._selected_voice_name(),
                 "voice_rate": int(self.rate_scale.get_value()),
                 "pointer_tolerance": pointer_tolerance,
                 "ptt_shortcut": ptt_shortcut,
@@ -3163,6 +3187,24 @@ class SettingsWindow(Gtk.Window):
                 if code == lang:
                     self.lang_combo.set_active(i)
                     break
+
+            voice_name = msg.get("voice_name", "bm_george")
+            voice_presets = msg.get("voice_presets") or []
+            new_v = [(str(p[0]), str(p[1])) for p in voice_presets]
+            if new_v and (new_v != self._voice_presets or self.voice_combo.get_active() == -1):
+                self._voice_presets = new_v
+                self.voice_combo.remove_all()
+                vi = 0
+                for i, (lbl, vid) in enumerate(self._voice_presets):
+                    self.voice_combo.append_text(lbl)
+                    if vid == voice_name:
+                        vi = i
+                self.voice_combo.set_active(vi)
+            else:
+                for i, (_lbl, vid) in enumerate(self._voice_presets):
+                    if vid == voice_name:
+                        self.voice_combo.set_active(i)
+                        break
 
             tol = msg.get("pointer_tolerance", "standard")
             for i, (_lbl, code) in enumerate(self._tolerances):

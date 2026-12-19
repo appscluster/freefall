@@ -29,6 +29,22 @@ pub const STT_PRESETS: [(&str, &str); 5] = [
     ("Off (text only)", "off"),
 ];
 
+/// Neural & system reply voices offered in Settings > Voice.
+pub const VOICE_PRESETS: [(&str, &str); 12] = [
+    ("British Male — George (Kokoro)", "bm_george"),
+    ("British Male — Daniel (Kokoro)", "bm_daniel"),
+    ("British Male — Lewis (Kokoro)", "bm_lewis"),
+    ("British Male — Fable (Kokoro)", "bm_fable"),
+    ("British Female — Emma (Kokoro)", "bf_emma"),
+    ("British Female — Isabella (Kokoro)", "bf_isabella"),
+    ("US Female — Heart (Kokoro)", "af_heart"),
+    ("US Female — Bella (Kokoro)", "af_bella"),
+    ("US Female — Sky (Kokoro)", "af_sky"),
+    ("US Male — Michael (Kokoro)", "am_michael"),
+    ("US Male — Adam (Kokoro)", "am_adam"),
+    ("System (espeak / spd-say)", "system"),
+];
+
 fn default_true() -> bool {
     true
 }
@@ -39,6 +55,10 @@ fn default_countdown() -> u8 {
 
 fn default_voice_language() -> String {
     "auto".into()
+}
+
+fn default_voice_name() -> String {
+    "bm_george".into()
 }
 
 fn default_voice_rate() -> u8 {
@@ -79,6 +99,8 @@ pub struct AppSettings {
     pub countdown_s: u8,
     #[serde(default = "default_voice_language")]
     pub voice_language: String,
+    #[serde(default = "default_voice_name")]
+    pub voice_name: String,
     #[serde(default = "default_voice_rate")]
     pub voice_rate: u8,
     #[serde(default = "default_pointer_tolerance")]
@@ -107,6 +129,7 @@ impl Default for AppSettings {
             confirm_risky: true,
             countdown_s: 30,
             voice_language: "auto".into(),
+            voice_name: "bm_george".into(),
             voice_rate: 50,
             pointer_tolerance: "standard".into(),
             openai_compatible_base_url: None,

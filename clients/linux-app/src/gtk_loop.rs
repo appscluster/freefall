@@ -569,8 +569,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             ConfirmPillState::apply_countdown_cap(&mut pending, cap);
             ctrl.status = AppStatus::Paused(pending.summary.clone());
             if settings.speak_replies || (settings.speak_on_voice && task_was_voice) {
-                speaker.speak_with_rate(
+                speaker.speak_with_voice(
                     &format!("Confirmation needed: {}", pending.summary),
+                    &settings.voice_name,
                     settings.voice_rate,
                 );
             }
@@ -804,7 +805,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         || (settings.speak_on_voice && task_was_voice)
                         || external_say
                     {
-                        speaker.speak_with_rate(&text, settings.voice_rate);
+                        speaker.speak_with_voice(&text, &settings.voice_name, settings.voice_rate);
                         task_spoke_reply = true;
                     }
                     answer = Some(text.clone());
@@ -826,7 +827,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         && !task_spoke_reply;
                     if should_speak {
                         let spoken = build_spoken_report(finished_task.as_ref(), landed, interrupted, note.as_deref());
-                        speaker.speak_with_rate(&spoken, settings.voice_rate);
+                        speaker.speak_with_voice(&spoken, &settings.voice_name, settings.voice_rate);
                     }
                     task_was_voice = false;
                     task_spoke_reply = false;
@@ -875,8 +876,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         );
                     }
                     if settings.speak_replies || (settings.speak_on_voice && task_was_voice) {
-                        speaker.speak_with_rate(
+                        speaker.speak_with_voice(
                             &format!("Paused. Hands off, resuming in {wait_secs} seconds."),
+                            &settings.voice_name,
                             settings.voice_rate,
                         );
                     }
@@ -910,8 +912,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                                 feedback = Some("Live mode is on (hands-free voice) — just talk anytime.".into());
                                 feedback_is_error = false;
                                 if settings.speak_replies || settings.speak_on_voice {
-                                    speaker.speak_with_rate(
+                                    speaker.speak_with_voice(
                                         "Live mode is on. Just talk whenever you are ready.",
+                                        &settings.voice_name,
                                         settings.voice_rate,
                                     );
                                     was_speaking = true;
@@ -1049,8 +1052,9 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                                     feedback = Some("Live mode is on — just talk anytime, Freefall listens hands-free.".into());
                                     feedback_is_error = false;
                                     if settings.speak_replies || settings.speak_on_voice {
-                                        speaker.speak_with_rate(
+                                        speaker.speak_with_voice(
                                             "Live mode is on. Just talk whenever you are ready.",
+                                            &settings.voice_name,
                                             settings.voice_rate,
                                         );
                                         was_speaking = true;
@@ -1148,9 +1152,19 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         }
                     }
                 }
-                GtkEvent::TestSpeak => {
-                    speaker.speak_with_rate("Freefall voice output is ready on Linux.", settings.voice_rate);
-                    feedback = Some("Playing test reply (Esc stops).".into());
+                GtkEvent::TestSpeak { voice, rate } => {
+                    let chosen_voice = voice
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or(&settings.voice_name);
+                    let chosen_rate = rate.unwrap_or(settings.voice_rate).min(100);
+                    speaker.speak_with_voice(
+                        "Hello! Freefall neural voice output is ready on Linux.",
+                        chosen_voice,
+                        chosen_rate,
+                    );
+                    feedback = Some(format!("Playing test reply with {chosen_voice} (Esc stops)."));
                     feedback_is_error = false;
                 }
                 GtkEvent::Stop => {
@@ -1277,6 +1291,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     confirm_risky,
                     countdown_s,
                     voice_language,
+                    voice_name,
                     voice_rate,
                     pointer_tolerance,
                     ptt_shortcut,
@@ -1339,6 +1354,11 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         && !v.trim().is_empty()
                     {
                         settings.voice_language = v.trim().to_string();
+                    }
+                    if let Some(v) = voice_name
+                        && !v.trim().is_empty()
+                    {
+                        settings.voice_name = v.trim().to_string();
                     }
                     if let Some(v) = voice_rate {
                         settings.voice_rate = v.min(100);

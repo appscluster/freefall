@@ -1671,6 +1671,18 @@ def build_parser() -> argparse.ArgumentParser:
     aud.add_argument("--json", action="store_true", help="emit machine-readable JSON")
     aud.set_defaults(func=cmd_audit)
 
+    tts = sub.add_parser(
+        "tts",
+        help="local neural text-to-speech via Kokoro ONNX (daemon, one-shot, or voice list)",
+    )
+    tts.add_argument("--daemon", action="store_true", help="run persistent JSON stdin/stdout speech worker")
+    tts.add_argument("--status", action="store_true", help="print TTS engine status as JSON")
+    tts.add_argument("--list-voices", action="store_true", help="list available voice presets")
+    tts.add_argument("--voice", default="bm_george", help="voice preset id (default: bm_george)")
+    tts.add_argument("--rate", type=int, default=50, help="speech rate 0..100 (default: 50)")
+    tts.add_argument("text", nargs="*", help="text to speak (one-shot mode)")
+    tts.set_defaults(func=cmd_tts)
+
     integ = sub.add_parser(
         "integrate",
         help="register Freefall MCP in Cursor, Antigravity, and Hermes, or print Grok/HTTP snippets",
@@ -2053,6 +2065,25 @@ def cmd_call(args):
     from .integrate import run_call
 
     return run_call(args)
+
+
+def cmd_tts(args):
+    from . import tts
+
+    if args.status:
+        print(json.dumps(tts.status_dict(), indent=2))
+        return 0
+    if args.list_voices:
+        for vid, label, lang in tts.VOICE_PRESETS:
+            print(f"{vid}\t{lang}\t{label}")
+        return 0
+    if args.daemon:
+        return tts.run_daemon()
+    spoken = " ".join(args.text).strip()
+    if not spoken:
+        print("usage: freefall tts [--voice bm_george] [--rate 50] <text>", file=sys.stderr)
+        return 1
+    return tts.speak_once(spoken, voice=args.voice, rate=args.rate)
 
 
 def cmd_audit(args):

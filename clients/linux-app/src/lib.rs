@@ -447,17 +447,81 @@ fn run_interactive_loop(ctx: InteractiveContext) -> Result<(), String> {
 }
 
 #[cfg(target_os = "linux")]
+struct TtsDaemon {
+    child: std::process::Child,
+    stdin: std::process::ChildStdin,
+    speaking: Arc<AtomicBool>,
+}
+
+#[cfg(target_os = "linux")]
 pub(crate) struct LocalSpeaker {
+    daemon: Option<TtsDaemon>,
     child: Option<std::process::Child>,
 }
 
 #[cfg(target_os = "linux")]
 impl LocalSpeaker {
     pub(crate) fn new() -> Self {
-        Self { child: None }
+        Self {
+            daemon: Self::spawn_daemon(),
+            child: None,
+        }
+    }
+
+    fn spawn_daemon() -> Option<TtsDaemon> {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
+        let cwd = std::env::current_dir().ok();
+        let env_py = std::env::var("FREEFALL_PYTHON").ok();
+        let python = brain::resolve_python(None, env_py.as_deref(), exe_dir.as_deref(), cwd.as_deref());
+
+        let mut child = Command::new(&python)
+            .args(["-u", "-m", "freefall.tts", "--daemon"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        let stdin = child.stdin.take()?;
+        let stdout = child.stdout.take()?;
+        let speaking = Arc::new(AtomicBool::new(false));
+        let speaking_bg = speaking.clone();
+
+        let _ = std::thread::Builder::new()
+            .name("freefall-tts-events".into())
+            .spawn(move || {
+                let reader = BufReader::new(stdout);
+                for line in reader.lines() {
+                    let Ok(raw) = line else { break };
+                    if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+                        && val.get("event").and_then(|v| v.as_str()) == Some("speaking")
+                    {
+                        let active = val.get("active").and_then(|v| v.as_bool()).unwrap_or(false);
+                        speaking_bg.store(active, Ordering::SeqCst);
+                    }
+                }
+                speaking_bg.store(false, Ordering::SeqCst);
+            });
+
+        Some(TtsDaemon { child, stdin, speaking })
     }
 
     pub(crate) fn stop(&mut self) {
+        use std::io::Write;
+
+        if let Some(d) = self.daemon.as_mut() {
+            d.speaking.store(false, Ordering::SeqCst);
+            if writeln!(d.stdin, r#"{{"cmd":"stop"}}"#).is_err() || d.stdin.flush().is_err() {
+                if let Some(mut dead) = self.daemon.take() {
+                    let _ = dead.child.kill();
+                    let _ = dead.child.wait();
+                }
+            }
+        }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
             let _ = c.wait();
@@ -465,6 +529,19 @@ impl LocalSpeaker {
     }
 
     pub(crate) fn is_speaking(&mut self) -> bool {
+        if let Some(d) = self.daemon.as_mut() {
+            match d.child.try_wait() {
+                Ok(None) => {
+                    if d.speaking.load(Ordering::SeqCst) {
+                        return true;
+                    }
+                }
+                Ok(Some(_)) | Err(_) => {
+                    d.speaking.store(false, Ordering::SeqCst);
+                    self.daemon = None;
+                }
+            }
+        }
         if let Some(child) = self.child.as_mut() {
             match child.try_wait() {
                 Ok(None) => return true,
@@ -477,21 +554,46 @@ impl LocalSpeaker {
     }
 
     pub(crate) fn speak(&mut self, text: &str) {
-        self.speak_with_rate(text, 50);
+        self.speak_with_voice(text, "bm_george", 50);
     }
 
-    pub(crate) fn speak_with_rate(&mut self, text: &str, rate: u8) {
+    pub(crate) fn speak_with_voice(&mut self, text: &str, voice: &str, rate: u8) {
+        use std::io::Write;
+
         self.stop();
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return;
         }
-        // Keep spoken summaries concise and clear.
-        let spoken: String = trimmed.chars().take(420).collect();
+        let spoken: String = trimmed.chars().take(480).collect();
+
+        if self.daemon.is_none() {
+            self.daemon = Self::spawn_daemon();
+        }
+        if let Some(d) = self.daemon.as_mut() {
+            let payload = serde_json::json!({
+                "cmd": "speak",
+                "text": spoken,
+                "voice": if voice.trim().is_empty() { "bm_george" } else { voice.trim() },
+                "rate": rate.min(100),
+            });
+            if let Ok(line) = serde_json::to_string(&payload)
+                && writeln!(d.stdin, "{line}").is_ok()
+                && d.stdin.flush().is_ok()
+            {
+                d.speaking.store(true, Ordering::SeqCst);
+                return;
+            }
+            if let Some(mut dead) = self.daemon.take() {
+                let _ = dead.child.kill();
+                let _ = dead.child.wait();
+            }
+        }
+
+        // Fallback if the Kokoro TTS worker could not start.
         let spd_rate = ((rate.min(100) as i32) - 50).to_string();
-        // Prefer speech-dispatcher with a clean English voice; fall back to espeak-ng.
         let spawned = std::process::Command::new("spd-say")
-            .args(["-w", "-l", "en", "-t", "female1", "-r", &spd_rate, "--", &spoken])
+            .args(["-w", "-l", "en", "-r", &spd_rate, "--", &spoken])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -514,7 +616,15 @@ impl LocalSpeaker {
 #[cfg(target_os = "linux")]
 impl Drop for LocalSpeaker {
     fn drop(&mut self) {
+        use std::io::Write;
+
         self.stop();
+        if let Some(mut d) = self.daemon.take() {
+            let _ = writeln!(d.stdin, r#"{{"cmd":"quit"}}"#);
+            let _ = d.stdin.flush();
+            let _ = d.child.kill();
+            let _ = d.child.wait();
+        }
     }
 }
 

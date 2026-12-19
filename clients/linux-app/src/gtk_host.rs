@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::confirm_ui::PendingConfirm;
 use crate::history::{LocalMemory, TaskRecord};
-use crate::settings::{AppSettings, MODEL_PRESETS, STT_PRESETS};
+use crate::settings::{AppSettings, MODEL_PRESETS, STT_PRESETS, VOICE_PRESETS};
 use crate::state::AppController;
 
 const GTK_SCRIPT: &str = include_str!("gtk_ui.py");
@@ -36,7 +36,12 @@ pub enum GtkEvent {
     ToggleLive {
         on: bool,
     },
-    TestSpeak,
+    TestSpeak {
+        #[serde(default)]
+        voice: Option<String>,
+        #[serde(default)]
+        rate: Option<u8>,
+    },
     Stop,
     RetryConnect,
     SetMode {
@@ -71,6 +76,8 @@ pub enum GtkEvent {
         countdown_s: Option<u8>,
         #[serde(default)]
         voice_language: Option<String>,
+        #[serde(default)]
+        voice_name: Option<String>,
         #[serde(default)]
         voice_rate: Option<u8>,
         #[serde(default)]
@@ -166,6 +173,7 @@ struct StatePayload<'a> {
     confirm_risky: bool,
     countdown_s: u8,
     voice_language: &'a str,
+    voice_name: &'a str,
     voice_rate: u8,
     pointer_tolerance: &'a str,
     openai_compatible_base_url: Option<&'a str>,
@@ -181,6 +189,7 @@ struct StatePayload<'a> {
     feedback_is_error: bool,
     presets: Vec<(String, String)>,
     stt_presets: Vec<(String, String)>,
+    voice_presets: Vec<(String, String)>,
     speech_status: &'a [(String, String)],
     running_apps: &'a [String],
     app_notes_json: Option<&'a str>,
@@ -324,6 +333,7 @@ impl GtkHost {
             confirm_risky: snap.settings.confirm_risky,
             countdown_s: snap.settings.countdown_s,
             voice_language: &snap.settings.voice_language,
+            voice_name: &snap.settings.voice_name,
             voice_rate: snap.settings.voice_rate,
             pointer_tolerance: &snap.settings.pointer_tolerance,
             openai_compatible_base_url: snap.settings.openai_compatible_base_url.as_deref(),
@@ -339,6 +349,10 @@ impl GtkHost {
             feedback_is_error: snap.feedback_is_error,
             presets: build_presets(&snap.settings.provider),
             stt_presets: STT_PRESETS
+                .iter()
+                .map(|(l, s)| ((*l).to_string(), (*s).to_string()))
+                .collect(),
+            voice_presets: VOICE_PRESETS
                 .iter()
                 .map(|(l, s)| ((*l).to_string(), (*s).to_string()))
                 .collect(),
