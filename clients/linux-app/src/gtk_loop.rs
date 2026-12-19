@@ -427,8 +427,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 }
                 SessionEvent::ModeSynced { mode, target_app } => {
                     ctrl.mode = mode;
-                    let app_changed = target_app.is_some() && target_app != ctrl.private_app;
-                    if app_changed {
+                    if target_app != ctrl.private_app {
                         ctrl.private_app = target_app;
                         let params = make_session_params(
                             &brain_url,

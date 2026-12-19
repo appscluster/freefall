@@ -270,9 +270,18 @@ fn connect_session(
         cfg.supported_modes.push(Mode::Drive);
     }
     if let Some(name) = &params.private_app {
+        let binding = match target {
+            Some(b) => b,
+            None if params.fake => FAKE_TARGET,
+            None => {
+                return Err(format!(
+                    "Could not find a visible window for '{name}' (Private mode). Open it or clear the App field to capture the whole screen."
+                ));
+            }
+        };
         cfg.scope = CaptureScope::Private {
             display: 1,
-            binding: target.unwrap_or(FAKE_TARGET),
+            binding,
             name: name.clone(),
         };
     }
@@ -363,6 +372,11 @@ fn ensure_frame(conn: &mut LiveConn) -> Result<(), String> {
     let deadline = Instant::now() + Duration::from_secs(4);
     while !conn.client.capture_once()? {
         if Instant::now() >= deadline {
+            if let Some(app) = &conn.params.private_app {
+                return Err(format!(
+                    "Could not capture a screen frame for Private app '{app}'. Make sure its window is visible on this workspace, or clear the App field to share the whole screen."
+                ));
+            }
             return Err("could not capture a screen frame".into());
         }
         std::thread::sleep(Duration::from_millis(40));

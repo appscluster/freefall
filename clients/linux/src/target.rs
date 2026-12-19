@@ -71,6 +71,22 @@ fn hits(query: &str, candidates: &[Candidate]) -> Result<Vec<TargetBinding>, Str
                 .filter(|c| c.names.iter().any(|n| n.trim().to_lowercase() == q))
                 .map(|c| c.binding),
         );
+        if hits.is_empty() {
+            let norm = |s: &str| {
+                s.trim()
+                    .to_lowercase()
+                    .chars()
+                    .map(|ch| if ch == '-' || ch == '_' { ' ' } else { ch })
+                    .collect::<String>()
+            };
+            let qn = norm(&q);
+            hits.extend(
+                candidates
+                    .iter()
+                    .filter(|c| c.names.iter().any(|n| norm(n) == qn))
+                    .map(|c| c.binding),
+            );
+        }
     }
     hits.dedup();
     hits.sort_by_key(|b| (b.pid, b.start_time));
