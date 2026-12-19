@@ -37,6 +37,11 @@ Use the `freefall` MCP server (or `freefall call ...` CLI) to observe and act on
 - `freefall_set_mode(mode)` — switch mode while idle (`dry-run`, `background`, `guide`, `drive`).
 - `freefall_stop()` — immediately stop any running task and pending actions.
 
+## Recommended Workflow in Hermes
+- **Direct visual control (fastest & most reliable):** Call `freefall_observe()` (returns the saved 1920x1080 screenshot path), inspect it with `vision_analyze` to find exact pixel `(x, y)` coordinates, then execute clicks/typing/scrolling with `freefall_act(lines)`.
+- **Delegated natural-language tasks:** Call `freefall_run_task(text, mode?)` and poll `freefall_task_status(id)` to let Freefall's own vision brain plan and execute multi-step tasks. Avoid putting words like `"delete"` or `"reply"` in read-only prompts (they trigger Freefall's confirmation gate).
+- Do **not** call `freefall_point` unless `FREEFALL_POINTER` (Dexter) is configured.
+
 ## Safety Rules
 - `dry-run` plans without clicking or typing; `guide` annotates on screen without acting; `background` acts via accessibility; `drive` requires explicit opt-in consent in the Freefall desktop app.
 - Risky actions (sending messages/emails, deleting, payments, credentials) pause for user confirmation in the Freefall app.
