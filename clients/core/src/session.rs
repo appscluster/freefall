@@ -42,6 +42,10 @@ pub struct ClientConfig {
     pub voice_out_capable: bool,
     /// Advertise the `draw` capability (Guide mode shapes, ink, answer cards).
     pub draw_capable: bool,
+    /// Additional modes this desktop client can execute when requested by the
+    /// brain (e.g. via MCP `freefall_set_mode` or `freefall_run_task`). Empty
+    /// preserves the single-mode CLI behavior (`[DryRun, mode]`).
+    pub supported_modes: Vec<Mode>,
     /// Forward `confirmations` preference in `session.create` (only an owner
     /// app can turn confirmations off; `None` keeps brain default `true`).
     pub confirmations: Option<bool>,
@@ -62,6 +66,7 @@ impl ClientConfig {
             live_capable: false,
             voice_out_capable: false,
             draw_capable: false,
+            supported_modes: Vec::new(),
             confirmations: None,
             pointer_tolerance: PointerTolerance::Standard,
         }
@@ -316,6 +321,11 @@ impl<T: Transport> Client<T> {
         if self.cfg.mode != Mode::DryRun {
             modes.push(self.cfg.mode);
         }
+        for &m in &self.cfg.supported_modes {
+            if !modes.contains(&m) {
+                modes.push(m);
+            }
+        }
         let target_app = match &self.cfg.scope {
             CaptureScope::Private { name, .. } => Some(name.clone()),
             CaptureScope::FullScreen { .. } => None,
@@ -341,19 +351,20 @@ impl<T: Transport> Client<T> {
         {
             displays[..=index].rotate_right(1);
         }
+        let advertise_drive = modes.contains(&Mode::Drive);
         let mut create = SessionCreate {
             client: self.cfg.client_name.clone(),
             displays,
             modes,
             mode: self.cfg.mode,
-            input_backend: if self.cfg.mode.posts_nothing() {
+            input_backend: if !advertise_drive && self.cfg.mode.posts_nothing() {
                 "dry-run".into()
             } else {
                 self.b.input.name().into()
             },
             target_app,
             capabilities,
-            drive_consent: (self.cfg.mode == Mode::Drive).then_some(self.cfg.drive_consent),
+            drive_consent: advertise_drive.then_some(self.cfg.drive_consent),
             confirmations: self.cfg.confirmations,
             platform: self.cfg.platform.clone(),
             owner_nonce: None,
@@ -730,12 +741,16 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "noop" }));
         }
         let target = self.binding();
-        safety::check_mode(self.cfg.mode, c.mode, self.cfg.drive_consent, target.is_some())?;
+        let active_mode = match c.mode {
+            Some(m) if !self.cfg.supported_modes.is_empty() && self.cfg.supported_modes.contains(&m) => m,
+            _ => self.cfg.mode,
+        };
+        safety::check_mode(active_mode, c.mode, self.cfg.drive_consent, target.is_some())?;
         if line.is_element() {
             return self.run_element(c, &line);
         }
         if matches!(&line, Line::Release { key } if key == "all") {
-            if self.cfg.mode == Mode::DryRun {
+            if active_mode == Mode::DryRun {
                 return Ok(json!({ "via": "dry-run", "planned": ["release all"] }));
             }
             // The brain's own `release all` ends a drag where the pointer is.
@@ -743,7 +758,7 @@ impl<T: Transport> Client<T> {
             return Ok(json!({ "via": "hid-events", "released": released }));
         }
         if let Line::Open { target } = &line {
-            return self.open(target);
+            return self.open_in_mode(target, active_mode);
         }
         let seq = c.frame_seq.or(c.seq).ok_or("no_frame_mapping")?;
         let mapping = self
@@ -753,11 +768,11 @@ impl<T: Transport> Client<T> {
             .map(|(_, m)| *m)
             .ok_or("no_frame_mapping")?;
         let events = plan::plan(&line, &mapping)?;
-        if self.cfg.mode == Mode::DryRun {
+        if active_mode == Mode::DryRun {
             let planned: Vec<String> = events.iter().map(ToString::to_string).collect();
             return Ok(json!({ "via": "dry-run", "planned": planned }));
         }
-        match self.b.input.post(&events, self.cfg.mode, target) {
+        match self.b.input.post(&events, active_mode, target) {
             Ok(via) => Ok(json!({ "via": via })),
             Err(e) => {
                 // Part of the events may have gone out: let go of anything
@@ -789,7 +804,7 @@ impl<T: Transport> Client<T> {
     }
 
     fn release(&mut self, back: bool) -> Vec<String> {
-        if self.cfg.mode.posts_nothing() {
+        if self.cfg.mode.posts_nothing() && !self.cfg.supported_modes.contains(&Mode::Drive) {
             return Vec::new();
         }
         let res = if back {
@@ -832,15 +847,15 @@ impl<T: Transport> Client<T> {
 
     /// `open "name"`: no input events. Delegates to the platform `Opener` seam
     /// with the current mode and Private-mode target app (if any).
-    fn open(&mut self, name: &str) -> Result<Value, String> {
-        if self.cfg.mode == Mode::Guide {
+    fn open_in_mode(&mut self, name: &str, mode: Mode) -> Result<Value, String> {
+        if mode == Mode::Guide {
             return Err("bad_command: guide mode never opens apps".into());
         }
         let private_target = match &self.cfg.scope {
             CaptureScope::Private { name, .. } => Some(name.as_str()),
             CaptureScope::FullScreen { .. } => None,
         };
-        let out = self.b.opener.open(name, self.cfg.mode, private_target)?;
+        let out = self.b.opener.open(name, mode, private_target)?;
         let mut obj = serde_json::Map::new();
         obj.insert("via".into(), json!(out.via));
         if out.planned {

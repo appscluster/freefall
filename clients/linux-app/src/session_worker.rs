@@ -230,6 +230,11 @@ fn connect_session(
         stt: None,
     });
 
+    let backend_mode = if params.drive_consent {
+        Mode::Drive
+    } else {
+        params.mode
+    };
     let (backends, target, mut monitor) = if params.fake {
         (
             fakes::backends(params.private_app.as_ref().map(|_| FAKE_TARGET)).0,
@@ -237,8 +242,8 @@ fn connect_session(
             None,
         )
     } else {
-        let real = freefall_linux::real_backends(params.mode, params.private_app.as_deref())?;
-        let mon = freefall_linux::require_monitor(params.mode, real.monitor)
+        let real = freefall_linux::real_backends(backend_mode, params.private_app.as_deref())?;
+        let mon = freefall_linux::require_monitor(backend_mode, real.monitor)
             .map_err(|why| freefall_linux::with_cause(why, real.monitor_error))?;
         (real.backends, real.target, Some(mon))
     };
@@ -255,7 +260,14 @@ fn connect_session(
     };
     cfg.live_capable = true;
     cfg.voice_out_capable = params.speak;
-    cfg.draw_capable = params.drawing_on && params.mode == Mode::Guide;
+    cfg.draw_capable = params.drawing_on;
+    cfg.supported_modes = vec![Mode::DryRun, Mode::Guide];
+    if params.private_app.is_some() {
+        cfg.supported_modes.push(Mode::Background);
+    }
+    if params.drive_consent {
+        cfg.supported_modes.push(Mode::Drive);
+    }
     if let Some(name) = &params.private_app {
         cfg.scope = CaptureScope::Private {
             display: 1,
