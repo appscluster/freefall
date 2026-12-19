@@ -2690,6 +2690,22 @@ class SettingsWindow(Gtk.Window):
             "Let Freefall draw on my screen",
             "Boxes, circles, arrows, numbered steps and answer cards in Guide mode. Esc clears them.",
         )
+        vs = self._section(box, "Reply voice")
+        gv_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.gen_voice_combo = Gtk.ComboBoxText()
+        self.gen_voice_combo.connect("changed", self._on_voice_combo_changed)
+        gv_row.pack_start(self.gen_voice_combo, True, True, 0)
+        gv_test = Gtk.Button(label="Test voice")
+        gv_test.get_style_context().add_class("ff-secondary-btn")
+        gv_test.connect("clicked", self._on_test_speak)
+        set_pointer_cursor(gv_test)
+        gv_row.pack_end(gv_test, False, False, 0)
+        vs.pack_start(gv_row, False, False, 0)
+        gv_hint = Gtk.Label(label="Changes take effect immediately. Open Voice in the sidebar for speech rate & STT.")
+        gv_hint.set_xalign(0.0)
+        gv_hint.set_line_wrap(True)
+        gv_hint.get_style_context().add_class("ff-caption")
+        vs.pack_start(gv_hint, False, False, 0)
         br = self._section(box, "Brain connection")
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self.gen_dot = DotIndicator(8, 0x38C98B)
@@ -2708,6 +2724,41 @@ class SettingsWindow(Gtk.Window):
 
     def _pane_voice(self) -> Gtk.Widget:
         sc, box = self._scroll_form()
+        # Spoken replies & Reply voice at the top so it is immediately visible
+        sp_sec = self._section(box, "Spoken replies & voice")
+        v_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        vl = Gtk.Label(label="Reply voice")
+        vl.get_style_context().add_class("ff-label")
+        v_row.pack_start(vl, False, False, 0)
+        self.voice_combo = Gtk.ComboBoxText()
+        self.voice_combo.connect("changed", self._on_voice_combo_changed)
+        v_row.pack_end(self.voice_combo, True, True, 0)
+        sp_sec.pack_start(v_row, False, False, 0)
+        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        rl = Gtk.Label(label="Speech rate")
+        rl.get_style_context().add_class("ff-label")
+        rate_row.pack_start(rl, False, False, 0)
+        self.rate_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
+        self.rate_scale.set_draw_value(False)
+        self.rate_scale.set_size_request(180, -1)
+        rate_row.pack_start(self.rate_scale, True, True, 0)
+        test_btn = Gtk.Button(label="Play test reply")
+        test_btn.get_style_context().add_class("ff-secondary-btn")
+        test_btn.connect("clicked", self._on_test_speak)
+        set_pointer_cursor(test_btn)
+        rate_row.pack_end(test_btn, False, False, 0)
+        sp_sec.pack_start(rate_row, False, False, 0)
+        self.sw_speak_on_voice = self._toggle_row(
+            sp_sec,
+            "Speak back when I instruct using voice",
+            "Automatically reads back what Freefall did after push-to-talk, Live, or mic requests.",
+        )
+        self.sw_speak = self._toggle_row(
+            sp_sec,
+            "Always speak replies aloud (typed & external agents)",
+            "Reads Freefall answers and completion summaries locally using Kokoro neural TTS (falls back to system voice). Esc or Talk stops immediately.",
+        )
+
         stt_sec = self._section(box, "Speech to text")
         l1 = Gtk.Label(label="Active speech-to-text backend")
         l1.set_xalign(0.0)
@@ -2753,40 +2804,6 @@ class SettingsWindow(Gtk.Window):
         sm_sec.pack_start(sm_top, False, False, 0)
         self.speech_models_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         sm_sec.pack_start(self.speech_models_box, False, False, 0)
-
-        # Spoken replies
-        sp_sec = self._section(box, "Spoken replies")
-        self.sw_speak_on_voice = self._toggle_row(
-            sp_sec,
-            "Speak back when I instruct using voice",
-            "Automatically reads back what Freefall did after push-to-talk or mic requests.",
-        )
-        self.sw_speak = self._toggle_row(
-            sp_sec,
-            "Always speak replies aloud (typed & external agents)",
-            "Reads Freefall answers and completion summaries locally using Kokoro neural TTS (falls back to system voice). Esc or Talk stops immediately.",
-        )
-        v_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        vl = Gtk.Label(label="Reply voice")
-        vl.get_style_context().add_class("ff-label")
-        v_row.pack_start(vl, False, False, 0)
-        self.voice_combo = Gtk.ComboBoxText()
-        v_row.pack_end(self.voice_combo, True, True, 0)
-        sp_sec.pack_start(v_row, False, False, 0)
-        rate_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
-        rl = Gtk.Label(label="Speech rate")
-        rl.get_style_context().add_class("ff-label")
-        rate_row.pack_start(rl, False, False, 0)
-        self.rate_scale = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 5)
-        self.rate_scale.set_draw_value(False)
-        self.rate_scale.set_size_request(180, -1)
-        rate_row.pack_start(self.rate_scale, True, True, 0)
-        test_btn = Gtk.Button(label="Play test reply")
-        test_btn.get_style_context().add_class("ff-secondary-btn")
-        test_btn.connect("clicked", self._on_test_speak)
-        set_pointer_cursor(test_btn)
-        rate_row.pack_end(test_btn, False, False, 0)
-        sp_sec.pack_start(rate_row, False, False, 0)
         return sc
 
     def _pane_models(self) -> Gtk.Widget:
@@ -3080,6 +3097,29 @@ class SettingsWindow(Gtk.Window):
             return self._voice_presets[vi][1]
         return str(self._state.get("voice_name") or "bm_george")
 
+    def _on_voice_combo_changed(self, combo: Gtk.ComboBoxText) -> None:
+        if self._updating:
+            return
+        vi = combo.get_active()
+        if not (0 <= vi < len(self._voice_presets)):
+            return
+        lbl, vid = self._voice_presets[vi]
+        self._updating = True
+        try:
+            other = self.gen_voice_combo if combo is self.voice_combo else self.voice_combo
+            if other.get_active() != vi:
+                other.set_active(vi)
+        finally:
+            self._updating = False
+        self.status_note.set_text(f"Voice set to {lbl}")
+        send_event(
+            {
+                "type": "set_voice",
+                "voice": vid,
+                "rate": int(self.rate_scale.get_value()),
+            }
+        )
+
     def _on_test_speak(self, _b: Gtk.Button) -> None:
         send_event(
             {
@@ -3193,17 +3233,21 @@ class SettingsWindow(Gtk.Window):
             new_v = [(str(p[0]), str(p[1])) for p in voice_presets]
             if new_v and (new_v != self._voice_presets or self.voice_combo.get_active() == -1):
                 self._voice_presets = new_v
-                self.voice_combo.remove_all()
+                for combo in (self.voice_combo, self.gen_voice_combo):
+                    combo.remove_all()
                 vi = 0
                 for i, (lbl, vid) in enumerate(self._voice_presets):
                     self.voice_combo.append_text(lbl)
+                    self.gen_voice_combo.append_text(lbl)
                     if vid == voice_name:
                         vi = i
                 self.voice_combo.set_active(vi)
+                self.gen_voice_combo.set_active(vi)
             else:
                 for i, (_lbl, vid) in enumerate(self._voice_presets):
                     if vid == voice_name:
                         self.voice_combo.set_active(i)
+                        self.gen_voice_combo.set_active(i)
                         break
 
             tol = msg.get("pointer_tolerance", "standard")
@@ -3632,14 +3676,28 @@ def main() -> None:
     win = FreefallWindow()
     settings_win = SettingsWindow()
     history_win = HistoryWindow()
+    settings_win.set_transient_for(win)
+    settings_win.set_type_hint(Gdk.WindowTypeHint.DIALOG)
+    history_win.set_transient_for(win)
+
+    def _raise_front(target: Gtk.Window) -> None:
+        target.set_transient_for(win)
+        target.show_all()
+        target.deiconify()
+        ts = Gtk.get_current_event_time() or Gdk.CURRENT_TIME
+        target.set_keep_above(True)
+        target.present_with_time(ts)
+        gdk_win = target.get_window()
+        if gdk_win is not None:
+            gdk_win.raise_()
+            gdk_win.focus(ts)
+        GLib.timeout_add(120, lambda: (target.set_keep_above(False), False)[1])
 
     def open_settings_win() -> None:
-        settings_win.show_all()
-        settings_win.present()
+        _raise_front(settings_win)
 
     def open_history_win() -> None:
-        history_win.show_all()
-        history_win.present()
+        _raise_front(history_win)
 
     win.on_open_settings = open_settings_win
     win.on_open_history = open_history_win

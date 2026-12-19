@@ -42,6 +42,11 @@ pub enum GtkEvent {
         #[serde(default)]
         rate: Option<u8>,
     },
+    SetVoice {
+        voice: String,
+        #[serde(default)]
+        rate: Option<u8>,
+    },
     Stop,
     RetryConnect,
     SetMode {

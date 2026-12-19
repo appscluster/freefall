@@ -1167,6 +1167,20 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     feedback = Some(format!("Playing test reply with {chosen_voice} (Esc stops)."));
                     feedback_is_error = false;
                 }
+                GtkEvent::SetVoice { voice, rate } => {
+                    let trimmed = voice.trim();
+                    if !trimmed.is_empty() {
+                        settings.voice_name = trimmed.to_string();
+                    }
+                    if let Some(r) = rate {
+                        settings.voice_rate = r.min(100);
+                    }
+                    if let Some(path) = &settings_path {
+                        let _ = settings.save(path);
+                    }
+                    feedback = Some(format!("Reply voice changed to {}.", settings.voice_name));
+                    feedback_is_error = false;
+                }
                 GtkEvent::Stop => {
                     speaker.stop();
                     let was_listening = if let Some(mut cap) = mic.take() {
