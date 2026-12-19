@@ -359,6 +359,77 @@ combobox button.combo {
 combobox button.combo:hover {
     border-color: rgba(255, 114, 70, 0.6);
 }
+combobox cellview,
+combobox button.combo cellview,
+combobox button.combo label,
+combobox button.combo arrow {
+    color: #F3F4F7;
+}
+window.popup,
+window.popup decoration,
+menu,
+.menu,
+.context-menu,
+combobox menu,
+combobox window.popup {
+    background-color: #1D2028;
+    background-image: none;
+    color: #F3F4F7;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 8px;
+    padding: 4px 0;
+}
+menu menuitem,
+.menu menuitem,
+combobox menu menuitem {
+    background-color: #1D2028;
+    background-image: none;
+    color: #F3F4F7;
+    padding: 6px 12px;
+    font-size: 12px;
+}
+menu menuitem label,
+menu menuitem cellview,
+combobox menu menuitem label,
+combobox menu menuitem cellview {
+    color: #F3F4F7;
+}
+menu menuitem:hover,
+menu menuitem:selected,
+combobox menu menuitem:hover,
+combobox menu menuitem:selected {
+    background-color: #FF6233;
+    background-image: none;
+    color: #FFFFFF;
+}
+menu menuitem:hover label,
+menu menuitem:hover cellview,
+menu menuitem:selected label,
+menu menuitem:selected cellview,
+combobox menu menuitem:hover label,
+combobox menu menuitem:hover cellview {
+    color: #FFFFFF;
+}
+menu menuitem:disabled,
+menu menuitem:disabled label {
+    color: #6D7380;
+}
+spinbutton,
+spinbutton entry,
+spinbutton button {
+    background-color: #15171C;
+    background-image: none;
+    color: #F3F4F7;
+    border-color: rgba(255, 255, 255, 0.12);
+}
+tooltip,
+tooltip.background,
+tooltip label {
+    background-color: #1D2028;
+    color: #F3F4F7;
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 6px;
+}
 scrollbar {
     background-color: #15171C;
     border: none;
@@ -3665,12 +3736,15 @@ class HistoryWindow(Gtk.Window):
 
 
 def main() -> None:
+    gtk_settings = Gtk.Settings.get_default()
+    if gtk_settings is not None:
+        gtk_settings.set_property("gtk-application-prefer-dark-theme", True)
     provider = Gtk.CssProvider()
     provider.load_from_data(CSS)
     Gtk.StyleContext.add_provider_for_screen(
         Gdk.Screen.get_default(),
         provider,
-        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        Gtk.STYLE_PROVIDER_PRIORITY_USER,
     )
 
     win = FreefallWindow()
