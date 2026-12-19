@@ -1670,17 +1670,21 @@ class FreefallWindow(Gtk.Window):
             private_app = msg.get("private_app") or ""
 
             # Header status dot + word (matching PopoverView.statusText)
+            live_detail = msg.get("live_detail") or ""
             if conn_status == "unreachable":
                 self.status_lbl.set_text("Not reachable")
                 self.status_dot.set_color(0xFF5577)
             elif conn_status == "connecting":
                 self.status_lbl.set_text("Connecting")
                 self.status_dot.set_color(0xFFBB2E)
-            elif self._listening:
+            elif self._listening or (self._live_on and live_detail.startswith("Hearing")):
                 self.status_lbl.set_text("Listening")
                 self.status_dot.set_color(0xFF7246)
             elif self._active:
                 self.status_lbl.set_text(status_label)
+                self.status_dot.set_color(0xFF7246)
+            elif self._live_on:
+                self.status_lbl.set_text("Live")
                 self.status_dot.set_color(0xFF7246)
             else:
                 self.status_lbl.set_text("Ready")

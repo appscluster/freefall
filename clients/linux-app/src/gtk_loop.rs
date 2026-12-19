@@ -5,6 +5,7 @@
 
 #![cfg(target_os = "linux")]
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use freefall_client_core::protocol::Mode;
@@ -61,6 +62,145 @@ fn build_sending_text(provider: &str, private_app: Option<&str>) -> String {
         Some(app) => format!("Private ({app}) → {target}"),
         None => format!("Screen → {target}"),
     }
+}
+
+fn is_local_stt(spec: &str) -> bool {
+    let lower = spec.trim().to_ascii_lowercase();
+    lower == "whisper-local"
+        || lower.starts_with("whisper:")
+        || lower.starts_with("parakeet:")
+        || lower.starts_with("canary:")
+}
+
+/// Normalized RMS energy in `[0.0, 1.0]` for 16-bit mono PCM samples.
+fn chunk_rms(samples: &[i16]) -> f64 {
+    if samples.is_empty() {
+        return 0.0;
+    }
+    let sum_sq: f64 = samples.iter().map(|&s| (s as f64) * (s as f64)).sum();
+    (sum_sq / (samples.len() as f64)).sqrt() / 32768.0
+}
+
+#[derive(Debug, PartialEq)]
+struct VadStep {
+    rms: f64,
+    speaking: bool,
+    utterance: Option<Vec<i16>>,
+}
+
+/// Lightweight voice-activity detector for hands-free local Live mode.
+///
+/// Operates on 24 kHz mono PCM16 chunks (~100 ms / 2400 samples each):
+/// keeps a short pre-roll so opening syllables are not clipped, waits for
+/// ~1.1 s of silence after at least ~400 ms of voiced speech, discards
+/// brief clicks/knocks, and caps utterances at 20 s.
+#[derive(Debug, Default)]
+struct LocalVad {
+    pre_roll: VecDeque<Vec<i16>>,
+    buf: Vec<i16>,
+    speaking: bool,
+    voiced_chunks: usize,
+    quiet_chunks: usize,
+    trailing_quiet_samples: usize,
+}
+
+impl LocalVad {
+    const PRE_ROLL_CHUNKS: usize = 4; // ~400 ms
+    const SPEECH_START_RMS: f64 = 0.020;
+    const SPEECH_CONT_RMS: f64 = 0.014;
+    const SILENCE_END_CHUNKS: usize = 11; // ~1.1 s
+    const KEEP_TRAILING_SAMPLES: usize = 24_000 * 3 / 10; // ~300 ms
+    const MIN_VOICED_CHUNKS: usize = 4; // ~400 ms
+    const MAX_UTTERANCE_SAMPLES: usize = 24_000 * 20; // 20 s
+
+    fn is_speaking(&self) -> bool {
+        self.speaking
+    }
+
+    fn reset(&mut self) {
+        self.pre_roll.clear();
+        self.buf.clear();
+        self.speaking = false;
+        self.voiced_chunks = 0;
+        self.quiet_chunks = 0;
+        self.trailing_quiet_samples = 0;
+    }
+
+    fn push(&mut self, chunk: &[i16]) -> VadStep {
+        let rms = chunk_rms(chunk);
+        if chunk.is_empty() {
+            return VadStep {
+                rms,
+                speaking: self.speaking,
+                utterance: None,
+            };
+        }
+
+        if !self.speaking {
+            if rms >= Self::SPEECH_START_RMS {
+                self.speaking = true;
+                self.buf.clear();
+                for pre in self.pre_roll.drain(..) {
+                    self.buf.extend_from_slice(&pre);
+                }
+                self.buf.extend_from_slice(chunk);
+                self.voiced_chunks = 1;
+                self.quiet_chunks = 0;
+                self.trailing_quiet_samples = 0;
+            } else {
+                self.pre_roll.push_back(chunk.to_vec());
+                while self.pre_roll.len() > Self::PRE_ROLL_CHUNKS {
+                    self.pre_roll.pop_front();
+                }
+            }
+            return VadStep {
+                rms,
+                speaking: self.speaking,
+                utterance: None,
+            };
+        }
+
+        self.buf.extend_from_slice(chunk);
+        if rms >= Self::SPEECH_CONT_RMS {
+            self.voiced_chunks += 1;
+            self.quiet_chunks = 0;
+            self.trailing_quiet_samples = 0;
+        } else {
+            self.quiet_chunks += 1;
+            self.trailing_quiet_samples += chunk.len();
+        }
+
+        if self.buf.len() >= Self::MAX_UTTERANCE_SAMPLES || self.quiet_chunks >= Self::SILENCE_END_CHUNKS {
+            let voiced = self.voiced_chunks;
+            let excess_quiet = self.trailing_quiet_samples.saturating_sub(Self::KEEP_TRAILING_SAMPLES);
+            let mut samples = std::mem::take(&mut self.buf);
+            if excess_quiet > 0 && samples.len() > excess_quiet {
+                let keep_len = samples.len() - excess_quiet;
+                samples.truncate(keep_len);
+            }
+            self.speaking = false;
+            self.voiced_chunks = 0;
+            self.quiet_chunks = 0;
+            self.trailing_quiet_samples = 0;
+            self.pre_roll.clear();
+            let utterance = (voiced >= Self::MIN_VOICED_CHUNKS && samples.len() >= 2400).then_some(samples);
+            return VadStep {
+                rms,
+                speaking: false,
+                utterance,
+            };
+        }
+
+        VadStep {
+            rms,
+            speaking: true,
+            utterance: None,
+        }
+    }
+}
+
+fn local_live_idle_detail(stt: &str) -> String {
+    format!("Hands-free ({stt}) — just talk")
 }
 
 fn make_session_params(
@@ -132,7 +272,13 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
     let mut conn_status = "connecting".to_string();
     let mut conn_detail: Option<String> = Some("Connecting to brain...".into());
     let mut live_on = false;
+    let mut local_live = false;
+    let mut live_fallback_pending = false;
+    let mut live_voice_active = false;
     let mut live_detail: Option<String> = None;
+    let mut vad = LocalVad::default();
+    let mut vad_cooldown_until = Instant::now();
+    let mut was_speaking = false;
     let mut answer: Option<String> = None;
     let mut answer_is_problem = false;
     let mut answer_note: Option<String> = None;
@@ -315,11 +461,104 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             }
         }
 
+        // Track local TTS playback so Hands-Free Live never transcribes Freefall's own voice.
+        let speaking_now = speaker.is_speaking();
+        if speaking_now {
+            was_speaking = true;
+            vad_cooldown_until = now + Duration::from_millis(600);
+        } else if was_speaking {
+            was_speaking = false;
+            vad_cooldown_until = now + Duration::from_millis(600);
+        }
+
         // Stream continuous Live mic audio when Live mode is on.
         if let Some(cap) = &live_mic {
-            for chunk in cap.drain() {
-                if !chunk.is_empty() {
-                    session.send(SessionCommand::LiveAudioChunk { samples: chunk });
+            if local_live {
+                let busy = speaking_now
+                    || now < vad_cooldown_until
+                    || current_task.is_some()
+                    || confirm_pill.is_active()
+                    || mic.is_some();
+                if busy {
+                    let _ = cap.drain();
+                    if live_voice_active || vad.is_speaking() {
+                        vad.reset();
+                        live_voice_active = false;
+                        live_detail = Some(local_live_idle_detail(&settings.stt));
+                        if matches!(ctrl.status, AppStatus::Listening) && mic.is_none() {
+                            ctrl.status = AppStatus::Idle;
+                        }
+                        dirty = true;
+                    }
+                } else {
+                    let mut last_rms: Option<f64> = None;
+                    let mut completed: Option<Vec<i16>> = None;
+                    for chunk in cap.drain() {
+                        if chunk.is_empty() {
+                            continue;
+                        }
+                        let step = vad.push(&chunk);
+                        if step.speaking {
+                            last_rms = Some((step.rms * 5.0).clamp(0.0, 1.0));
+                        }
+                        if let Some(utt) = step.utterance {
+                            completed = Some(utt);
+                            break;
+                        }
+                    }
+                    let now_speaking = vad.is_speaking();
+                    if now_speaking != live_voice_active {
+                        live_voice_active = now_speaking;
+                        live_detail = Some(if now_speaking {
+                            "Hearing you…".to_string()
+                        } else {
+                            local_live_idle_detail(&settings.stt)
+                        });
+                        dirty = true;
+                    }
+                    if let Some(level) = last_rms {
+                        gtk.send_overlay_event(&serde_json::json!({
+                            "type": "overlay_mic",
+                            "level": level,
+                        }));
+                    }
+                    if let Some(samples) = completed {
+                        live_voice_active = false;
+                        live_detail = Some(local_live_idle_detail(&settings.stt));
+                        if !args.fake && !settings.can_capture_real_screen(args.yes) {
+                            ctrl.status = AppStatus::Idle;
+                            view = "onboarding";
+                        } else {
+                            ctrl.status = AppStatus::Thinking;
+                            task_was_voice = true;
+                            task_spoke_reply = false;
+                            pending_local_source = Some("Voice");
+                            feedback = None;
+                            feedback_is_error = false;
+                            current_task = Some(TaskRecord::with_source(
+                                "voice",
+                                "Transcribing voice…",
+                                ctrl.mode.as_str(),
+                                "Voice",
+                            ));
+                            session.send(SessionCommand::VoiceUtterance { samples });
+                        }
+                        dirty = true;
+                    } else if live_voice_active && current_task.is_none() && mic.is_none() {
+                        if !matches!(ctrl.status, AppStatus::Listening) {
+                            ctrl.status = AppStatus::Listening;
+                            dirty = true;
+                        }
+                    } else if !live_voice_active && matches!(ctrl.status, AppStatus::Listening) && mic.is_none() {
+                        ctrl.status = AppStatus::Idle;
+                        dirty = true;
+                    }
+                }
+            } else {
+                for chunk in cap.drain() {
+                    if !chunk.is_empty() {
+                        session.send(SessionCommand::LiveAudioChunk { samples: chunk });
+                    }
                 }
             }
         }
@@ -360,6 +599,12 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     if let Some(mut cap) = live_mic.take() {
                         cap.stop();
                     }
+                    live_on = false;
+                    local_live = false;
+                    live_fallback_pending = false;
+                    live_voice_active = false;
+                    live_detail = None;
+                    vad.reset();
                     confirm_pill.deny();
                     session.send(SessionCommand::Stop);
                     ctrl.mark_stopped();
@@ -646,24 +891,63 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     }
                 }
                 SessionEvent::LiveState { on, detail, error } => {
-                    live_on = on;
-                    live_detail = detail;
-                    if on && live_mic.is_none() {
+                    if local_live && !on {
+                        // Ignore late cloud-Live stop updates while local Hands-Free Live is running.
+                    } else if !on && live_fallback_pending {
+                        live_fallback_pending = false;
+                        // Cloud Live unavailable (e.g. missing Gemini/OpenAI Live key or local-voice guard):
+                        // fall back seamlessly to Hands-Free Local Live with the configured STT model.
                         match AudioCapture::start() {
-                            Ok(cap) => live_mic = Some(cap),
+                            Ok(cap) => {
+                                live_mic = Some(cap);
+                                local_live = true;
+                                live_on = true;
+                                live_voice_active = false;
+                                vad.reset();
+                                live_detail = Some(local_live_idle_detail(&settings.stt));
+                                answer = None;
+                                answer_is_problem = false;
+                                feedback = Some("Live mode is on (hands-free voice) — just talk anytime.".into());
+                                feedback_is_error = false;
+                                if settings.speak_replies || settings.speak_on_voice {
+                                    speaker.speak_with_rate(
+                                        "Live mode is on. Just talk whenever you are ready.",
+                                        settings.voice_rate,
+                                    );
+                                    was_speaking = true;
+                                    vad_cooldown_until = Instant::now() + Duration::from_millis(600);
+                                }
+                            }
                             Err(e) => {
                                 live_on = false;
-                                session.send(SessionCommand::StopLive);
+                                local_live = false;
+                                live_detail = None;
                                 answer = Some(format!("Microphone error for Live mode: {e}"));
                                 answer_is_problem = true;
                             }
                         }
-                    } else if !on && let Some(mut cap) = live_mic.take() {
-                        cap.stop();
-                    }
-                    if let Some(err) = error {
-                        answer = Some(err);
-                        answer_is_problem = true;
+                    } else {
+                        live_fallback_pending = false;
+                        local_live = false;
+                        live_on = on;
+                        live_detail = detail;
+                        if on && live_mic.is_none() {
+                            match AudioCapture::start() {
+                                Ok(cap) => live_mic = Some(cap),
+                                Err(e) => {
+                                    live_on = false;
+                                    session.send(SessionCommand::StopLive);
+                                    answer = Some(format!("Microphone error for Live mode: {e}"));
+                                    answer_is_problem = true;
+                                }
+                            }
+                        } else if !on && let Some(mut cap) = live_mic.take() {
+                            cap.stop();
+                        }
+                        if let Some(err) = error {
+                            answer = Some(err);
+                            answer_is_problem = true;
+                        }
                     }
                 }
                 SessionEvent::LiveTranscript { role, text } => {
@@ -731,15 +1015,86 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                 }
                 GtkEvent::ToggleLive { on } => {
                     if on {
-                        session.send(SessionCommand::StartLive {
-                            speak: settings.speak_replies,
-                        });
+                        if live_on {
+                            // Already active.
+                        } else if !args.fake && !settings.can_capture_real_screen(args.yes) {
+                            live_on = false;
+                            local_live = false;
+                            view = "onboarding";
+                        } else if settings.stt.trim().eq_ignore_ascii_case("off") {
+                            live_on = false;
+                            local_live = false;
+                            live_detail = None;
+                            answer = Some(
+                                "Voice is off — pick a speech model (e.g. Whisper Small) in Settings > Voice to use Live mode."
+                                    .into(),
+                            );
+                            answer_is_problem = true;
+                        } else if is_local_stt(&settings.stt) {
+                            if let Some(mut cap) = mic.take() {
+                                cap.stop();
+                                recorded_pcm.clear();
+                            }
+                            match AudioCapture::start() {
+                                Ok(cap) => {
+                                    live_mic = Some(cap);
+                                    local_live = true;
+                                    live_fallback_pending = false;
+                                    live_on = true;
+                                    live_voice_active = false;
+                                    vad.reset();
+                                    live_detail = Some(local_live_idle_detail(&settings.stt));
+                                    answer = None;
+                                    answer_is_problem = false;
+                                    feedback = Some("Live mode is on — just talk anytime, Freefall listens hands-free.".into());
+                                    feedback_is_error = false;
+                                    if settings.speak_replies || settings.speak_on_voice {
+                                        speaker.speak_with_rate(
+                                            "Live mode is on. Just talk whenever you are ready.",
+                                            settings.voice_rate,
+                                        );
+                                        was_speaking = true;
+                                        vad_cooldown_until = Instant::now() + Duration::from_millis(600);
+                                    }
+                                }
+                                Err(e) => {
+                                    live_on = false;
+                                    local_live = false;
+                                    live_detail = None;
+                                    answer = Some(format!("Microphone error for Live mode: {e}"));
+                                    answer_is_problem = true;
+                                }
+                            }
+                        } else {
+                            // Cloud STT: try cloud Live first, and fall back to hands-free local Live if unavailable.
+                            live_on = true;
+                            local_live = false;
+                            live_fallback_pending = true;
+                            live_detail = Some("Connecting Live…".into());
+                            session.send(SessionCommand::StartLive {
+                                speak: settings.speak_replies || settings.speak_on_voice,
+                            });
+                        }
                     } else {
+                        let was_local = local_live;
+                        live_fallback_pending = false;
+                        local_live = false;
+                        live_voice_active = false;
+                        vad.reset();
                         if let Some(mut cap) = live_mic.take() {
                             cap.stop();
                         }
                         live_on = false;
-                        session.send(SessionCommand::StopLive);
+                        live_detail = None;
+                        if matches!(ctrl.status, AppStatus::Listening) && mic.is_none() {
+                            ctrl.status = AppStatus::Idle;
+                        }
+                        if was_local {
+                            feedback = Some("Live mode off.".into());
+                            feedback_is_error = false;
+                        } else {
+                            session.send(SessionCommand::StopLive);
+                        }
                     }
                 }
                 GtkEvent::ToggleMic => {
@@ -811,6 +1166,11 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                         cap.stop();
                     }
                     live_on = false;
+                    local_live = false;
+                    live_fallback_pending = false;
+                    live_voice_active = false;
+                    live_detail = None;
+                    vad.reset();
                     confirm_pill.deny();
                     if current_task.is_some() {
                         session.send(SessionCommand::Stop);
@@ -841,6 +1201,11 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                             cap.stop();
                         }
                         live_on = false;
+                        local_live = false;
+                        live_fallback_pending = false;
+                        live_voice_active = false;
+                        live_detail = None;
+                        vad.reset();
                         if current_task.is_some() {
                             session.send(SessionCommand::Stop);
                             current_task = None;
@@ -930,6 +1295,20 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
                     let stt_trim = stt.trim();
                     if !stt_trim.is_empty() {
                         settings.stt = stt_trim.to_string();
+                        if local_live {
+                            if settings.stt.eq_ignore_ascii_case("off") {
+                                if let Some(mut cap) = live_mic.take() {
+                                    cap.stop();
+                                }
+                                live_on = false;
+                                local_live = false;
+                                live_voice_active = false;
+                                live_detail = None;
+                                vad.reset();
+                            } else {
+                                live_detail = Some(local_live_idle_detail(&settings.stt));
+                            }
+                        }
                     }
                     let priv_trim = private_app.trim().to_string();
                     settings.private_app = (!priv_trim.is_empty()).then_some(priv_trim);
@@ -1105,7 +1484,7 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
 
         if dirty || confirm_pill.is_active() {
             tray.update(TrayState::from_app(&ctrl.status, &ctrl.indicator()));
-            let buddy_state = if mic.is_some() {
+            let buddy_state = if mic.is_some() || live_voice_active {
                 "listening"
             } else {
                 match &ctrl.status {
@@ -1120,6 +1499,8 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
             };
             let pill_text = if mic.is_some() {
                 Some("Listening…".to_string())
+            } else if live_voice_active {
+                Some("Listening (Live)…".to_string())
             } else if let Some(t) = &current_task {
                 Some(t.title.clone())
             } else if let Some(a) = &answer
@@ -1163,5 +1544,92 @@ pub(crate) fn run_gtk_loop(ctx: InteractiveContext, mut gtk: GtkHost) -> Result<
         }
 
         std::thread::sleep(Duration::from_millis(25));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tone_chunk(amplitude: i16, len: usize) -> Vec<i16> {
+        // Alternating square-ish wave with exact RMS == |amplitude| / 32768.
+        (0..len).map(|i| if i % 2 == 0 { amplitude } else { -amplitude }).collect()
+    }
+
+    #[test]
+    fn is_local_stt_matches_on_device_models() {
+        assert!(is_local_stt("whisper:small"));
+        assert!(is_local_stt("whisper:turbo"));
+        assert!(is_local_stt("parakeet:v3"));
+        assert!(is_local_stt("canary:180m-flash"));
+        assert!(is_local_stt("whisper-local"));
+        assert!(!is_local_stt("openai:gpt-4o-mini-transcribe"));
+        assert!(!is_local_stt("off"));
+    }
+
+    #[test]
+    fn vad_captures_pre_roll_and_emits_after_silence() {
+        let mut vad = LocalVad::default();
+        let quiet = vec![0i16; 2400];
+        let loud = tone_chunk(3000, 2400); // RMS ~0.091
+
+        // Push 5 quiet chunks -> pre-roll retains last 4 chunks (9600 samples).
+        for _ in 0..5 {
+            let step = vad.push(&quiet);
+            assert!(!step.speaking);
+            assert!(step.utterance.is_none());
+        }
+
+        // Push 5 voiced chunks (~500 ms).
+        for _ in 0..5 {
+            let step = vad.push(&loud);
+            assert!(step.speaking);
+            assert!(step.utterance.is_none());
+        }
+
+        // Push 10 quiet chunks -> still waiting for silence threshold (11).
+        for _ in 0..10 {
+            let step = vad.push(&quiet);
+            assert!(step.speaking);
+            assert!(step.utterance.is_none());
+        }
+
+        // 11th quiet chunk emits utterance (4 pre-roll + 5 voiced + 3 kept trailing = 12 chunks).
+        let final_step = vad.push(&quiet);
+        assert!(!final_step.speaking);
+        let utt = final_step.utterance.expect("utterance should be emitted");
+        assert_eq!(utt.len(), 12 * 2400);
+    }
+
+    #[test]
+    fn vad_discards_short_clicks() {
+        let mut vad = LocalVad::default();
+        let quiet = vec![0i16; 2400];
+        let click = tone_chunk(4000, 2400);
+
+        // Only 2 voiced chunks (< MIN_VOICED_CHUNKS = 4).
+        assert!(vad.push(&click).speaking);
+        assert!(vad.push(&click).speaking);
+        for _ in 0..10 {
+            assert!(vad.push(&quiet).utterance.is_none());
+        }
+        let end = vad.push(&quiet);
+        assert!(!end.speaking);
+        assert!(end.utterance.is_none(), "short click should be discarded");
+    }
+
+    #[test]
+    fn vad_caps_continuous_speech_at_max_length() {
+        let mut vad = LocalVad::default();
+        let loud = tone_chunk(3000, 2400);
+        let mut emitted = None;
+        for _ in 0..205 {
+            if let Some(utt) = vad.push(&loud).utterance {
+                emitted = Some(utt);
+                break;
+            }
+        }
+        let utt = emitted.expect("continuous speech should cap at 20s");
+        assert_eq!(utt.len(), LocalVad::MAX_UTTERANCE_SAMPLES);
     }
 }

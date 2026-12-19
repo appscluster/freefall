@@ -464,6 +464,18 @@ impl LocalSpeaker {
         }
     }
 
+    pub(crate) fn is_speaking(&mut self) -> bool {
+        if let Some(child) = self.child.as_mut() {
+            match child.try_wait() {
+                Ok(None) => return true,
+                Ok(Some(_)) | Err(_) => {
+                    self.child = None;
+                }
+            }
+        }
+        false
+    }
+
     pub(crate) fn speak(&mut self, text: &str) {
         self.speak_with_rate(text, 50);
     }
